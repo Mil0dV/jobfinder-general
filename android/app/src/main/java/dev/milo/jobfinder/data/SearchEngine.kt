@@ -146,7 +146,7 @@ class SearchEngine(private val descFetcher: DescFetcher) {
      * soft-404 (redirect to the board root with ?error=true / job-id segment
      * gone). Bot walls, server errors, and timeouts keep the job.
      */
-    private fun isOnline(job: Job): Boolean {
+    fun isOnline(job: Job): Boolean {
         return try {
             Http.request(job.url).use { resp ->
                 if (resp.code in setOf(404, 410)) return false

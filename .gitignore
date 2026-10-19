@@ -69,6 +69,7 @@ Thumbs.db
 
 # TUI state (job decisions + location history)
 job_decisions.json
+job_liveness.json
 # Replies to applications, pulled from the phone's Gmail scan (personal mail data)
 job_replies.json
 .jobfinder_tui.json

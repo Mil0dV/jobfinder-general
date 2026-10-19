@@ -18,6 +18,7 @@ import dev.milo.jobfinder.data.Profile
 import dev.milo.jobfinder.data.Reply
 import dev.milo.jobfinder.data.ScanState
 import dev.milo.jobfinder.data.SearchEngine
+import dev.milo.jobfinder.data.Liveness
 import dev.milo.jobfinder.data.Store
 import dev.milo.jobfinder.data.Sync
 import dev.milo.jobfinder.work.InboxWorker
@@ -66,6 +67,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 syncStatus = summary
                 refreshReplies()
             }
+            launch { Liveness(store, engine).dropOffline() }
             // Scan after the sync, so the applied-jobs list a reply is matched
             // against includes anything marked applied on the laptop.
             InboxWorker.schedule(app)

@@ -120,21 +120,63 @@ def save_decisions(decisions: dict):
     os.replace(tmp, DECISIONS_FILE)
 
 
+_decisions_lock = threading.Lock()  # swipes vs. the background liveness scan
+
+
 def record_decision(decisions: dict, key: str, record) -> None:
     """Read-modify-write one decision against the on-disk file (record=None writes
     a tombstone so the delete propagates to other devices), then mirror the merged
     result into the live dict. Re-reading first keeps a parallel TUI session's
     swipes from being clobbered by this session's stale copy."""
-    merged = _load_json(DECISIONS_FILE, {})  # unfiltered: tombstones must survive the rewrite
     from jobfinder.sync.firestore import _filter_tombstones, tombstone
 
-    if record is None:
-        merged[key] = tombstone()
-    else:
-        merged[key] = record
-    save_decisions(merged)
-    decisions.clear()
-    decisions.update(_filter_tombstones(merged))
+    with _decisions_lock:
+        merged = _load_json(DECISIONS_FILE, {})  # unfiltered: tombstones must survive the rewrite
+        if record is None:
+            merged[key] = tombstone()
+        else:
+            merged[key] = record
+        save_decisions(merged)
+        decisions.clear()
+        decisions.update(_filter_tombstones(merged))
+
+
+def drop_offline_saved(decisions: dict) -> int:
+    """Background startup scan: pass on saved jobs whose posting has gone offline.
+
+    Covers the general-roles deck, undecided saved jobs and liked-not-applied jobs;
+    anything already passed or applied is left alone, and jobs checked within the
+    last few days are skipped (pipeline.liveness). An offline job gets a synced
+    "no" (reason: offline), so it vanishes from every deck on every device. Writes
+    only the decisions file — the main thread picks it up via refresh_decisions.
+    """
+    from jobfinder.documents.cover_letter import load_jobs_from_csv
+    from jobfinder.pipeline.liveness import recheck_offline
+
+    live = [
+        r
+        for r in load_jobs_from_csv()
+        if decisions.get(job_key(r), {}).get("decision") in (None, "yes")
+    ]
+    offline = recheck_offline(live, job_key)
+    for job in offline:
+        key = job_key(job)
+        if decisions.get(key, {}).get("decision") == "applied":
+            continue
+        with _decisions_lock:
+            merged = _load_json(DECISIONS_FILE, {})
+            if merged.get(key, {}).get("decision") == "applied":  # applied elsewhere meanwhile
+                continue
+            merged[key] = {
+                "decision": "no",
+                "reason": "offline",
+                "title": job.get("title", ""),
+                "company": job.get("company", ""),
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            save_decisions(merged)
+        _push_decision(key, merged[key])
+    return len(offline)
 
 
 _decisions_mtime = None
@@ -697,7 +739,9 @@ def swipe_screen(term, deck, decisions):
                 "decision": choice,
                 "title": job.get("title", ""),
                 "company": job.get("company", ""),
-                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),  # UTC: cross-device comparable
+                "ts": time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
+                ),  # UTC: cross-device comparable
             },
         )
         _push_decision(key, decisions[key])
@@ -991,6 +1035,15 @@ def run_tui():
     decisions = load_decisions()
     synced = False
 
+    def _background_liveness():
+        sync_thread.join()  # judge against the other devices' swipes, not stale ones
+        try:
+            drop_offline_saved(load_decisions())
+        except Exception:
+            pass
+
+    threading.Thread(target=_background_liveness, daemon=True).start()
+
     def _await_sync(timeout=15.0):
         # Wait for the background pull, then merge its result into the live dict.
         # Must complete before a deck is dealt: sync_down rewrites job_decisions.json,
@@ -1010,6 +1063,7 @@ def run_tui():
         splash_screen(term)
         while True:
             _await_sync(timeout=0)  # pick up the pull if it finished; never block the menu
+            refresh_decisions(decisions)  # …and whatever the liveness scan dropped
             liked_waiting = len(liked_from_csv(decisions))
             invites = _invites_waiting()
             choice = menu_select(

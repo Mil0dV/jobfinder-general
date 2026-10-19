@@ -94,6 +94,7 @@ class Store private constructor(private val dir: File) {
             ?.let { it.isNotEmpty() && it != "deleted" } ?: false
 
     /** Record a swipe; returns the decision record (for the sync push). */
+    @Synchronized
     fun decide(job: Job, liked: Boolean): JSONObject {
         val record = JSONObject()
             .put("decision", if (liked) "yes" else "no")
@@ -105,6 +106,7 @@ class Store private constructor(private val dir: File) {
         return record
     }
 
+    @Synchronized
     fun undecide(job: Job) {
         // Write a tombstone instead of dropping the entry: a raw delete is
         // invisible to the other devices' pulls, so the swipe resurrects on the
@@ -118,6 +120,7 @@ class Store private constructor(private val dir: File) {
         persistDecisions()
     }
 
+    @Synchronized
     private fun persistDecisions() {
         try {
             decisionsFile.writeText(decisions.toString(2))
@@ -163,6 +166,51 @@ class Store private constructor(private val dir: File) {
     }
 
     fun undecidedSavedJobs(): List<Job> = loadJobs().filter { !isDecided(it) }
+
+    /**
+     * Saved jobs worth a liveness re-check: undecided ones (general roles included)
+     * and liked-not-applied ones. Passed/applied jobs are left alone.
+     */
+    @Synchronized
+    fun liveCandidates(): List<Job> = loadJobs().filter {
+        when (decisions.optJSONObject(it.decisionKey)?.optString("decision")) {
+            null, "", "deleted", "yes" -> true
+            else -> false
+        }
+    }
+
+    /**
+     * Pass on a job whose posting went offline: a synced "no" (reason: offline), so it
+     * leaves every deck on every device. Returns null if it was applied meanwhile.
+     */
+    @Synchronized
+    fun markOffline(job: Job): JSONObject? {
+        if (decisions.optJSONObject(job.decisionKey)?.optString("decision") == "applied") return null
+        val record = JSONObject()
+            .put("decision", "no")
+            .put("reason", "offline")
+            .put("title", job.title)
+            .put("company", job.company)
+            .put("ts", java.time.Instant.now().toString())
+        decisions.put(job.decisionKey, record)
+        persistDecisions()
+        return record
+    }
+
+    // When each job's posting was last liveness-checked (epoch ms, by decisionKey).
+    private val livenessFile = File(dir, "job_liveness.json")
+    private val liveness: JSONObject by lazy {
+        try { JSONObject(livenessFile.readText()) } catch (e: Exception) { JSONObject() }
+    }
+
+    @Synchronized
+    fun lastChecked(job: Job): Long = liveness.optLong(job.decisionKey, 0L)
+
+    @Synchronized
+    fun markChecked(jobs: List<Job>, at: Long) {
+        jobs.forEach { liveness.put(it.decisionKey, at) }
+        try { livenessFile.writeText(liveness.toString()) } catch (e: Exception) { /* best-effort */ }
+    }
 
     /**
      * Jobs marked applied — the set an inbox reply can be about. `applied` is
