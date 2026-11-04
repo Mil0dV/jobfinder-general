@@ -53,6 +53,9 @@ OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "moonshotai/kimi-k3")
 # Fast model: everything else (validation scoring, agent loop, resume parsing/
 # tailoring, salary estimates — call sites request haiku/sonnet-tier).
 OPENROUTER_FAST_MODEL = os.getenv("OPENROUTER_FAST_MODEL", "anthropic/claude-haiku-5.5")
+# Reasoning effort for main-model calls (low|medium|high; "off" sends nothing). Reasoning
+# models otherwise think until max_tokens runs out and return no visible answer.
+OPENROUTER_REASONING = (os.getenv("OPENROUTER_REASONING") or "low").strip().lower()
 
 
 def _map_model(model: str | None) -> str:
@@ -373,7 +376,8 @@ class _OpenRouterMessages:
         # leave zero room for the actual answer. The rig's Flash-Next needs a
         # lot of headroom: its reasoning easily eats 8k+ tokens on resume-sized
         # prompts, then the answer never starts.
-        headroom = 32768 if backend["name"] == "marvin" else 8192
+        main_model = backend["name"] == "openrouter" and backend["model"] == OPENROUTER_MODEL
+        headroom = 32768 if backend["name"] == "marvin" or main_model else 8192
         payload = {
             "model": backend["model"],
             "max_tokens": max(max_tokens, headroom),
@@ -403,6 +407,12 @@ class _OpenRouterMessages:
                 payload["chat_template_kwargs"] = {"enable_thinking": False}
             else:
                 payload["chat_template_kwargs"] = {"reasoning_effort": thinking}
+        elif (
+            backend["name"] == "openrouter"
+            and backend["model"] == OPENROUTER_MODEL
+            and OPENROUTER_REASONING != "off"
+        ):
+            payload["reasoning"] = {"effort": OPENROUTER_REASONING}
         return payload
 
     def _post(self, payload: dict, backend: dict, stream: bool = False) -> requests.Response:
@@ -570,6 +580,8 @@ class _OpenRouterStream:
 
     @property
     def text_stream(self):
+        finish = None
+        yielded = False
         for line in self._response.iter_lines(decode_unicode=True):
             if not line or not line.startswith("data: "):
                 continue
@@ -577,15 +589,33 @@ class _OpenRouterStream:
             if data == "[DONE]":
                 break
             try:
-                delta = json.loads(data)["choices"][0]["delta"]
-            except (json.JSONDecodeError, KeyError, IndexError):
+                event = json.loads(data)
+            except json.JSONDecodeError:
                 continue
+            if "error" in event:  # OpenRouter reports mid-stream failures as a chunk
+                raise APIError(f"{self._backend['name']} stream error: {event['error']}")
+            try:
+                choice = event["choices"][0]
+                delta = choice["delta"]
+            except (KeyError, IndexError):
+                continue
+            finish = choice.get("finish_reason") or finish
             reasoning = delta.get("reasoning_content") or delta.get("reasoning")
             if reasoning and self.on_reasoning:
                 self.on_reasoning(reasoning)
             chunk = delta.get("content")
             if chunk:
+                yielded = True
                 yield chunk
+        if not yielded:
+            # e.g. a reasoning model that burned max_tokens on thinking
+            # (callers such as the cover-letter draft pass fall back on empty text)
+            print(
+                f"   ({self._backend['model']} returned no visible output, "
+                f"finish_reason={finish})",
+                file=sys.stderr,
+                flush=True,
+            )
 
 
 class _OpenRouterClient:

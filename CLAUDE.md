@@ -356,7 +356,7 @@ two-way sync and prints the auth uid for the rules. `FIREBASE_API_KEY=emulator` 
 
 Defined in `.env` (see `.env.example`):
 - `LLM_PROVIDER` — `openrouter` (Kimi K3 via OpenRouter's OpenAI-compatible API) or `anthropic` (Claude). Unset: openrouter if `OPENROUTER_API_KEY` is present, else anthropic. All LLM calls go through `src/jobfinder/llm/client.py`, which mimics the Anthropic SDK surface (`messages.create`/`messages.stream`, tool-use blocks, JSON-schema output) over OpenRouter; in openrouter mode the claude-* model names at call sites only pick the tier: opus-tier calls (cover letters, application answers) use `OPENROUTER_MODEL` (default `moonshotai/kimi-k3`), everything else uses `OPENROUTER_FAST_MODEL` (default `anthropic/claude-haiku-5.5`). 429/5xx responses retry with Retry-After-aware backoff.
-- `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` / `OPENROUTER_FAST_MODEL` (openrouter mode)
+- `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` / `OPENROUTER_FAST_MODEL` (openrouter mode); `OPENROUTER_REASONING` (default `low`; `off` sends nothing) is sent as `reasoning: {effort}` on main-model calls so reasoning models do not burn `max_tokens` on thinking and return no visible answer
 - `MARVIN_KEY` (optional — the local V100 llama rig, ik_llama.cpp). When set and the
   rig answers `GET $MARVIN_BASE_URL/models` at import, cover letters and resume tailoring
   run on whichever model llama-swap (`http://marvin:8080/v1`) has loaded: `MARVIN_PREFERRED_MODEL`
