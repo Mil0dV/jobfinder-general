@@ -15,7 +15,7 @@ If LLM_PROVIDER is unset, OpenRouter is used when OPENROUTER_API_KEY is set,
 otherwise Anthropic. In OpenRouter mode the claude-* names at call sites only
 pick the tier: opus-tier requests (cover letters, application answers) run on
 OPENROUTER_MODEL (default moonshotai/kimi-k3); everything else runs on
-OPENROUTER_FAST_MODEL (default deepseek/deepseek-v4-flash). 429s and 5xx
+OPENROUTER_FAST_MODEL (default anthropic/claude-haiku-5.5). 429s and 5xx
 responses are retried with Retry-After-aware exponential backoff.
 
 Generation-tier preference: when MARVIN_KEY is set and the local llama rig
@@ -52,7 +52,7 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "moonshotai/kimi-k3")
 # Fast model: everything else (validation scoring, agent loop, resume parsing/
 # tailoring, salary estimates — call sites request haiku/sonnet-tier).
-OPENROUTER_FAST_MODEL = os.getenv("OPENROUTER_FAST_MODEL", "deepseek/deepseek-v4-flash")
+OPENROUTER_FAST_MODEL = os.getenv("OPENROUTER_FAST_MODEL", "anthropic/claude-haiku-5.5")
 
 
 def _map_model(model: str | None) -> str:

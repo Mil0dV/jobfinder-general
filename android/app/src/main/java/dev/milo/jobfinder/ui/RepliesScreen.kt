@@ -3,6 +3,14 @@ package dev.milo.jobfinder.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,8 +36,49 @@ import dev.milo.jobfinder.data.ReplyStatus
  * settled outcomes.
  */
 @Composable
-fun RepliesScreen(vm: AppViewModel, onOpenUrl: (String) -> Unit) {
+fun RepliesScreen(
+    vm: AppViewModel,
+    onOpenUrl: (String) -> Unit,
+    onOpenInGmail: (String) -> Unit,
+) {
     val replies = vm.replies
+    Box(Modifier.fillMaxSize().background(Term.bg)) {
+        RepliesList(vm, replies, onOpenUrl, onOpenInGmail)
+        UndoBar(vm, Modifier.align(Alignment.BottomCenter))
+    }
+}
+
+/** "acknowledged · undo" for a few seconds after a swipe. */
+@Composable
+private fun UndoBar(vm: AppViewModel, modifier: Modifier) {
+    val dismissed = vm.lastDismissed ?: return
+    // Restarts on every new swipe, so the window is per reply.
+    LaunchedEffect(dismissed.id) {
+        delay(UNDO_MS)
+        vm.clearUndo()
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Term.dim.copy(alpha = 0.25f))
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TermText("✓ acknowledged: ${dismissed.label}".take(40), color = Term.fg, fontSize = 12.sp)
+        WordButton("undo", color = Term.yellow) { vm.undoDismiss() }
+    }
+}
+
+private const val UNDO_MS = 4000L
+
+@Composable
+private fun RepliesList(
+    vm: AppViewModel,
+    replies: List<Reply>,
+    onOpenUrl: (String) -> Unit,
+    onOpenInGmail: (String) -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -68,10 +117,13 @@ fun RepliesScreen(vm: AppViewModel, onOpenUrl: (String) -> Unit) {
         val unsure = replies.filter { !it.isActionable && it.needsReview }
         val settled = replies.filter { !it.isActionable && !it.needsReview }
 
-        Section("Invitations", invites, Term.green, onOpenUrl)
-        Section("Waiting on you", todo, Term.magenta, onOpenUrl)
-        Section("Not sure — worth a look", unsure, Term.yellow, onOpenUrl)
-        Section("Closed", settled, Term.dim, onOpenUrl)
+        val dismiss = vm::dismissReply
+        Section("Invitations", invites, Term.green, onOpenUrl, onOpenInGmail, dismiss)
+        Section("Waiting on you", todo, Term.magenta, onOpenUrl, onOpenInGmail, dismiss)
+        Section("Not sure — worth a look", unsure, Term.yellow, onOpenUrl, onOpenInGmail, dismiss)
+        Section("Closed", settled, Term.dim, onOpenUrl, onOpenInGmail, dismiss)
+        TermText("swipe a reply away to acknowledge it", color = Term.dim, fontSize = 10.sp)
+        Spacer(Modifier.height(72.dp)) // clear of the undo bar
     }
 }
 
@@ -81,16 +133,58 @@ private fun Section(
     replies: List<Reply>,
     color: Color,
     onOpenUrl: (String) -> Unit,
+    onOpenInGmail: (String) -> Unit,
+    onDismiss: (Reply) -> Unit,
 ) {
     if (replies.isEmpty()) return
     TermText("── $title (${replies.size})", color = color, bold = true, fontSize = 12.sp)
     Spacer(Modifier.height(8.dp))
-    replies.forEach { ReplyRow(it, onOpenUrl) }
+    replies.forEach { reply ->
+        key(reply.id) { SwipeableReply(reply, onOpenUrl, onOpenInGmail, onDismiss) }
+    }
     Spacer(Modifier.height(24.dp))
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReplyRow(reply: Reply, onOpenUrl: (String) -> Unit) {
+private fun SwipeableReply(
+    reply: Reply,
+    onOpenUrl: (String) -> Unit,
+    onOpenInGmail: (String) -> Unit,
+    onDismiss: (Reply) -> Unit,
+) {
+    val state = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.Settled) false else {
+                onDismiss(reply)
+                true
+            }
+        },
+    )
+    SwipeToDismissBox(
+        state = state,
+        backgroundContent = {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                horizontalArrangement = if (state.dismissDirection == SwipeToDismissBoxValue.StartToEnd)
+                    Arrangement.Start else Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TermText("✓ ack", color = Term.green, fontSize = 12.sp)
+            }
+        },
+    ) {
+        // Opaque, so the swipe background only shows once the row moves.
+        Box(Modifier.background(Term.bg)) { ReplyRow(reply, onOpenUrl, onOpenInGmail) }
+    }
+}
+
+@Composable
+private fun ReplyRow(
+    reply: Reply,
+    onOpenUrl: (String) -> Unit,
+    onOpenInGmail: (String) -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -109,7 +203,14 @@ private fun ReplyRow(reply: Reply, onOpenUrl: (String) -> Unit) {
             if (reply.key.isBlank()) append(" · unmatched")
             if (reply.classifiedBy == "heuristic") append(" · unverified")
         }
-        TermText(meta, color = Term.dim, fontSize = 10.sp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TermText(meta, color = Term.dim, fontSize = 10.sp, modifier = Modifier.weight(1f))
+            WordButton("gmail app", color = Term.cyan) { onOpenInGmail(reply.threadUrl) }
+        }
     }
 }
 

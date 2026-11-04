@@ -29,6 +29,8 @@ data class Reply(
     val needsReview: Boolean,
     val classifiedBy: String,
     val notified: Boolean,
+    /** Swiped away by the user: acknowledged, hidden from the list and the counts. */
+    val dismissed: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("message_id", messageId)
@@ -45,6 +47,7 @@ data class Reply(
         .put("needs_review", needsReview)
         .put("classified_by", classifiedBy)
         .put("notified", notified)
+        .put("dismissed", dismissed)
 
     val isInvite: Boolean get() = status == ReplyStatus.INVITED
 
@@ -79,6 +82,7 @@ data class Reply(
             needsReview = o.optBoolean("needs_review", false),
             classifiedBy = o.optString("classified_by", "llm"),
             notified = o.optBoolean("notified", false),
+            dismissed = o.optBoolean("dismissed", false),
         )
 
         private val TS_FORMAT: DateTimeFormatter =
@@ -124,8 +128,10 @@ class RepliesStore(dir: File) {
         }
     }
 
+    /** Replies still on the list — acknowledged (swiped-away) ones are left out. */
     fun all(): List<Reply> = replies.keys().asSequence()
         .mapNotNull { id -> replies.optJSONObject(id)?.let { Reply.fromJson(id, it) } }
+        .filter { !it.dismissed }
         .sortedByDescending { it.ts }
         .toList()
 
@@ -143,11 +149,11 @@ class RepliesStore(dir: File) {
      */
     fun upsert(reply: Reply): Reply {
         val previous = replies.optJSONObject(reply.id)
-        val merged = if (previous != null && previous.optBoolean("notified", false)) {
-            reply.copy(notified = true)
-        } else {
-            reply
-        }
+        // Re-classification must neither buzz twice nor resurrect what was swiped away.
+        val merged = reply.copy(
+            notified = reply.notified || previous?.optBoolean("notified", false) == true,
+            dismissed = previous?.optBoolean("dismissed", false) == true,
+        )
         replies.put(merged.id, merged.toJson())
         return merged
     }
@@ -166,10 +172,40 @@ class RepliesStore(dir: File) {
             if (mine == null || record.optString("ts") > mine.optString("ts")) {
                 replies.put(id, record)
                 merged++
+            } else if (mine.optString("classified_by") == "heuristic" &&
+                record.optString("classified_by") == "llm"
+            ) {
+                // A proper verdict replaces a provisional one (e.g. after a
+                // cleanup run), but this device's swipe/notify state survives.
+                for (k in listOf("notified", "dismissed", "dismissed_at")) {
+                    if (mine.has(k)) record.put(k, mine.get(k))
+                }
+                replies.put(id, record)
+                merged++
+            } else if (record.optBoolean("dismissed", false) != mine.optBoolean("dismissed", false) &&
+                record.optLong("dismissed_at") > mine.optLong("dismissed_at")
+            ) {
+                // Same mail, newer swipe (or undo) from another device.
+                mine.put("dismissed", record.optBoolean("dismissed", false))
+                mine.put("dismissed_at", record.optLong("dismissed_at"))
+                merged++
             }
         }
         if (merged > 0) save()
         return merged
+    }
+
+    /**
+     * Acknowledge ([dismissed] = true) or restore a reply. Returns the raw record
+     * for pushing, or null when the id is unknown. `dismissed_at` orders swipes
+     * and undos across devices, since the mail's own `ts` never changes.
+     */
+    fun setDismissed(id: String, dismissed: Boolean): JSONObject? {
+        val record = replies.optJSONObject(id) ?: return null
+        record.put("dismissed", dismissed)
+        record.put("dismissed_at", System.currentTimeMillis())
+        save()
+        return record
     }
 
     fun asJson(): JSONObject = replies

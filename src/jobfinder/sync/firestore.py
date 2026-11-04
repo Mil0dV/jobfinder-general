@@ -485,8 +485,13 @@ def load_replies() -> dict:
 
 
 def replies_sorted(status: str = "") -> list:
-    """Reply records, newest first, optionally filtered to one status."""
-    records = [r for r in load_replies().values() if not status or r.get("status") == status]
+    """Reply records, newest first, optionally filtered to one status. Replies the
+    candidate acknowledged (swiped away in the Android app) are left out."""
+    records = [
+        r
+        for r in load_replies().values()
+        if (not status or r.get("status") == status) and not r.get("dismissed")
+    ]
     return sorted(records, key=lambda r: str(r.get("ts", "")), reverse=True)
 
 

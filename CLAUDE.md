@@ -276,6 +276,31 @@ invites. Python only reads the results — no mail credentials on the laptop.
   the API is reachable — records are keyed by message id, so the better verdict
   overwrites the provisional one, and `notified` is preserved so nothing buzzes
   twice.
+- **Model**: with `Keys.OPENROUTER_API_KEY` set, fast-tier calls (`Anthropic.complete` on
+  `FAST_MODEL` — triage, classification, validation) go to OpenRouter's
+  `anthropic/claude-haiku-5.5` (`Anthropic.OPENROUTER_FAST_MODEL`); Python's
+  `OPENROUTER_FAST_MODEL` defaults to the same. Chosen by running the classify prompt over
+  the 39 fixtures: 39/39, no missed or false notifications; deepseek-v4(.1)-flash,
+  glm-5.3-flash and gpt-6-luna got 37–38 and each notified on a "verify your email" mail.
+  Cover letters / generation still stream from Anthropic.
+- **Degraded-scan hygiene**: a heuristic verdict that would notify (`invited` /
+  `action_needed`) needs a job tie — matched application, ATS sender, or job words in the
+  subject — else it drops to `other` (a heuristic-only scan once buzzed for a Quora digest
+  and an Anthropic billing notice). `Heuristics.demoteTask` turns "complete these questions
+  to apply" mails the LLM called `invited` into `action_needed` unless they ask to talk.
+  `migrations/reclassify_replies.py` re-judges stored replies from their real IMAP bodies
+  and patches Firestore (`--apply`); the phone's `mergeRemote` lets an `llm` verdict replace
+  a `heuristic` one.
+- **Swipe to acknowledge**: swiping a reply row sets `dismissed` (+ `dismissed_at`, which
+  orders swipes/undos across devices since the mail's `ts` never changes) and pushes that one
+  doc; a 4 s undo bar follows. `RepliesStore.all()` hides dismissed replies, `upsert` keeps
+  the flag through re-classification, and Python's `replies_sorted` (hence the badge and
+  `/inbox`) skips them.
+- **Opening a mail**: the Gmail app cannot be aimed at one message from outside — it drops
+  the `#search/…` fragment of `mail.google.com` links (inbox only, same for hex thread ids /
+  `plid`) and its `ACTION_SEARCH` bounces straight back (verified over adb). Tapping a reply
+  opens the browser link, which lands on the message; the row's "gmail app" button copies
+  the `rfc822msgid:` search and opens the app.
 - **`data/Matcher.kt`** — maps a reply to an applied job. `companyKey` mirrors
   `src/jobfinder/sources/connections.py:company_key`; because that only strips suffixes it recognises as
   words ("Overstory B.V." → `overstory b v`), matching also falls back to the lead
@@ -330,7 +355,7 @@ two-way sync and prints the auth uid for the rules. `FIREBASE_API_KEY=emulator` 
 ## Environment Variables
 
 Defined in `.env` (see `.env.example`):
-- `LLM_PROVIDER` — `openrouter` (Kimi K3 via OpenRouter's OpenAI-compatible API) or `anthropic` (Claude). Unset: openrouter if `OPENROUTER_API_KEY` is present, else anthropic. All LLM calls go through `src/jobfinder/llm/client.py`, which mimics the Anthropic SDK surface (`messages.create`/`messages.stream`, tool-use blocks, JSON-schema output) over OpenRouter; in openrouter mode the claude-* model names at call sites only pick the tier: opus-tier calls (cover letters, application answers) use `OPENROUTER_MODEL` (default `moonshotai/kimi-k3`), everything else uses `OPENROUTER_FAST_MODEL` (default `deepseek/deepseek-v4-flash`). 429/5xx responses retry with Retry-After-aware backoff.
+- `LLM_PROVIDER` — `openrouter` (Kimi K3 via OpenRouter's OpenAI-compatible API) or `anthropic` (Claude). Unset: openrouter if `OPENROUTER_API_KEY` is present, else anthropic. All LLM calls go through `src/jobfinder/llm/client.py`, which mimics the Anthropic SDK surface (`messages.create`/`messages.stream`, tool-use blocks, JSON-schema output) over OpenRouter; in openrouter mode the claude-* model names at call sites only pick the tier: opus-tier calls (cover letters, application answers) use `OPENROUTER_MODEL` (default `moonshotai/kimi-k3`), everything else uses `OPENROUTER_FAST_MODEL` (default `anthropic/claude-haiku-5.5`). 429/5xx responses retry with Retry-After-aware backoff.
 - `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` / `OPENROUTER_FAST_MODEL` (openrouter mode)
 - `MARVIN_KEY` (optional — the local V100 llama rig, ik_llama.cpp). When set and the
   rig answers `GET $MARVIN_BASE_URL/models` at import, cover letters and resume tailoring

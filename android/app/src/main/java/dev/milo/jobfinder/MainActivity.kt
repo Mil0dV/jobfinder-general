@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
                         onCopy = ::copyToClipboard,
                         onShare = ::shareText,
                     )
-                    Screen.Replies -> RepliesScreen(vm, onOpenUrl = ::openUrl)
+                    Screen.Replies -> RepliesScreen(vm, onOpenUrl = ::openUrl, onOpenInGmail = ::openInGmailApp)
                 }
             }
         }
@@ -126,10 +126,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun copyToClipboard(text: String) {
+    /**
+     * The Gmail app can't be pointed at one message from outside: it drops the
+     * `#search/…` fragment of mail.google.com links (landing on the inbox), and
+     * its SEARCH intent just bounces back to the caller. So the best we can do is
+     * open the app and put the exact search on the clipboard, one paste away.
+     * The browser link ([openUrl]) lands on the message itself.
+     */
+    private fun openInGmailApp(url: String) {
+        val id = Regex("rfc822msgid:([^&\\s]+)").find(url)?.groupValues?.get(1)
+        if (id != null) copyToClipboard("rfc822msgid:$id", "Search copied — paste it into Gmail")
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://mail.google.com/mail/u/0/"))
+                    .setPackage("com.google.android.gm")
+            )
+        } catch (e: Exception) {
+            openUrl(url) // no Gmail app (e.g. a de-Googled OS)
+        }
+    }
+
+    private fun copyToClipboard(text: String, message: String = "Copied") {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("jobfinder", text))
-        Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun shareText(text: String) {

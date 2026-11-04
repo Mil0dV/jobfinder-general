@@ -157,7 +157,7 @@ object ReplyClassifier {
         val idx = out.optInt("job_index", -1)
         val job = applied.getOrNull(idx) ?: Matcher.match(header, body, applied)
         return Verdict(
-            status = status,
+            status = Heuristics.demoteTask(status, "${header.subject}\n$body"),
             job = job,
             confidence = out.optInt("confidence", 50).coerceIn(0, 100),
             classifiedBy = "llm",
@@ -280,7 +280,8 @@ object Heuristics {
      */
     private val BULK_SENDERS = listOf(
         "noreply", "no-reply", "donotreply", "newsletter", "jobalerts", "job-alerts",
-        "alerts", "digest", "marketing", "updates", "notification",
+        "alert", "digest", "marketing", "updates", "notification", "news",
+        "billing", "notifier",
     )
 
     private val JOB_WORDS = listOf(
@@ -305,10 +306,33 @@ object Heuristics {
         return countHits(haystack, STRONG_INVITE) > 0
     }
 
+    private val NOTIFYING = setOf(ReplyStatus.INVITED, ReplyStatus.ACTION_NEEDED)
+
+    private fun isAts(header: MailHeader): Boolean =
+        header.domain in Matcher.ATS_DOMAINS ||
+            Matcher.ATS_DOMAINS.any { header.domain.endsWith(".$it") }
+
+    private fun subjectIsJobRelated(header: MailHeader): Boolean {
+        val subject = header.subject.lowercase()
+        return JOB_WORDS.any { it in subject }
+    }
+
+    /**
+     * A screening questionnaire is a task, not an invitation, even when the LLM
+     * (or the vendor) calls it one: "Complete two questions to apply as …" came
+     * back `invited`. Demote to action_needed when the mail is a task and
+     * contains no phrase that asks to talk to someone.
+     */
+    fun demoteTask(status: String, text: String): String {
+        if (status != ReplyStatus.INVITED) return status
+        val t = text.lowercase()
+        val task = countHits(t, ACTION_NEEDED) > 0
+        return if (task && countHits(t, STRONG_INVITE) == 0) ReplyStatus.ACTION_NEEDED else status
+    }
+
     /** True for mass-mail senders that aren't an ATS (job alerts, newsletters). */
     private fun isBulk(header: MailHeader): Boolean {
-        if (header.domain in Matcher.ATS_DOMAINS) return false
-        if (Matcher.ATS_DOMAINS.any { header.domain.endsWith(".$it") }) return false
+        if (isAts(header)) return false
         val local = header.fromAddress.substringBefore('@').lowercase()
         return BULK_SENDERS.any { it in local }
     }
@@ -332,9 +356,9 @@ object Heuristics {
         // mail plausibly *is* a reply: matched to something applied to, or from a
         // person/ATS rather than a bulk sender. Otherwise every "ace your
         // interview" newsletter would read as an invitation.
-        val weakCounts = job != null || !isBulk(header)
+        val weakCounts = !isBulk(header)
 
-        val status = when {
+        val raw = when {
             strong > 0 && inviteScore > rejectScore -> ReplyStatus.INVITED
             rejectScore >= 2 -> ReplyStatus.REJECTED
             // Ahead of the weak-invite and ack branches: "please complete 2
@@ -345,6 +369,15 @@ object Heuristics {
             countHits(text, ACK) > 0 -> ReplyStatus.ACKNOWLEDGED
             else -> ReplyStatus.OTHER
         }
+        // Phrases like "invited to", "action required" and "next steps" are all
+        // over newsletters, event mailings, SaaS billing and job-alert digests.
+        // Anything that would buzz the phone must be tied to a job: matched to an
+        // application, sent by an ATS, or at least carrying job words in the
+        // subject. A degraded scan used to buzz for a Quora digest and an
+        // Anthropic billing notice for want of this.
+        val status = if (
+            raw in NOTIFYING && job == null && !isAts(header) && !subjectIsJobRelated(header)
+        ) ReplyStatus.OTHER else raw
         return Verdict(
             status = status,
             job = job,

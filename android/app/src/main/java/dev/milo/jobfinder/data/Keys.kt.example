@@ -4,6 +4,9 @@ package dev.milo.jobfinder.data
 // this app is a personal build that only runs on the owner's phone.
 object Keys {
     const val ANTHROPIC_API_KEY = "sk-ant-..."
+    // Optional: when set, fast-tier LLM calls (reply classification, validation) run
+    // on OpenRouter (anthropic/claude-haiku-5.5) instead of the Anthropic API.
+    const val OPENROUTER_API_KEY = ""
     const val ADZUNA_APP_ID = "" // optional; blank skips the Adzuna source
     const val ADZUNA_API_KEY = ""
 

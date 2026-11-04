@@ -135,6 +135,38 @@ class ReplyClassifierTest {
     }
 
     @Test
+    fun `bulk mail never notifies even when its wording sounds like an invite or a task`() {
+        // Real false positives from a degraded (heuristic-only) scan, Aug 2026.
+        val cases = listOf(
+            "Quora Digest <english-personalized-digest@quora.com>" to
+                "Why are COBOL systems still running smoothly after 50 years",
+            "Google Assistant <googleassistant-noreply@google.com>" to
+                "Google Assistant is going away on mobile devices",
+            "Kenchaan <info@kenchaan.com>" to "Uitnodiging Kenchaan Event - Back to Nature",
+            "Resume.io <jobs@alerts.resume.io>" to "Recommended Job Alert for July 31, 2026",
+            "Anthropic <no-reply@mail.anthropic.com>" to "[Action needed] Your API access is turned off",
+            "Capsule Notifier <notifier@capsulecrm.com>" to
+                "[Capsule] Important: Action required to keep your account",
+        )
+        for ((i, c) in cases.withIndex()) {
+            val h = header(c.first, c.second, 900 + i)
+            val body = "You are invited to our next steps webinar. Action required. Schedule a call."
+            val status = Heuristics.classify(h, body, applied).status
+            assertTrue("${c.second} -> $status", status != ReplyStatus.INVITED && status != ReplyStatus.ACTION_NEEDED)
+        }
+    }
+
+    @Test
+    fun `a screening questionnaire called an invite is demoted to action_needed`() {
+        val text = "Complete two questions to apply as Founding Engineer at Lonio"
+        assertEquals(ReplyStatus.ACTION_NEEDED, Heuristics.demoteTask(ReplyStatus.INVITED, text))
+        assertEquals(
+            ReplyStatus.INVITED,
+            Heuristics.demoteTask(ReplyStatus.INVITED, "$text. We would like to schedule a call"),
+        )
+    }
+
+    @Test
     fun `status accuracy is reported per label`() {
         // Not asserted beyond invitations — getting a rejection filed as "other"
         // is cosmetic. Printed so a pattern change that degrades it is visible.

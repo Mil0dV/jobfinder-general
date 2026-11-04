@@ -1,5 +1,6 @@
 package dev.milo.jobfinder
 
+import org.json.JSONObject
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -109,6 +110,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshReplies() {
         replies = store.replies.all()
         inboxStatus = scanner.statusLine()
+    }
+
+    /** The reply just swiped away, kept so the screen can offer a short undo. */
+    var lastDismissed by mutableStateOf<Reply?>(null)
+        private set
+
+    fun dismissReply(reply: Reply) {
+        setDismissed(reply.id, true)
+        lastDismissed = reply
+        refreshReplies()
+    }
+
+    fun undoDismiss() {
+        val reply = lastDismissed ?: return
+        lastDismissed = null
+        setDismissed(reply.id, false)
+        refreshReplies()
+    }
+
+    /** The undo window closed; the swipe stands. */
+    fun clearUndo() {
+        lastDismissed = null
+    }
+
+    private fun setDismissed(id: String, dismissed: Boolean) {
+        val record = store.replies.setDismissed(id, dismissed) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            Sync.pushReplies(JSONObject().put(id, record))
+        }
     }
 
     /** Manual "scan now" from the replies screen. */
