@@ -122,21 +122,14 @@ def _add_body(doc, text, size=11, italic=False, color=None):
 def _add_bullet(doc, text, size=11):
     """Add a bullet point paragraph."""
     p = doc.add_paragraph()
-    run = p.add_run(text)
+    # Literal "•" + tab, not a Word list: list glyphs extract as private-use U+F0B7,
+    # which ATS parsers don't recognise as bullets.
+    run = p.add_run("•\t" + text)
     run.font.size = Pt(size)
     run.font.name = "Calibri"
     run.font.color.rgb = _BLACK
     _set_spacing(p, before=1, after=1, line=14)
-    # Bullet formatting
     pPr = p._element.get_or_add_pPr()
-    numPr = OxmlElement("w:numPr")
-    ilvl = OxmlElement("w:ilvl")
-    ilvl.set(qn("w:val"), "0")
-    numId = OxmlElement("w:numId")
-    numId.set(qn("w:val"), "1")
-    numPr.append(ilvl)
-    numPr.append(numId)
-    pPr.append(numPr)
     # Indent
     ind = OxmlElement("w:ind")
     ind.set(qn("w:left"), "720")
@@ -284,14 +277,17 @@ def build_resume_docx(data: dict, output_path: str, photo_src: str | None = None
         _add_body(doc, exp["subtitle"], size=10, italic=True)
 
         # Scope
-        _add_heading(doc, "Scope & Responsibilities", level="sub")
-        for bullet in exp["scope"]:
-            _add_bullet(doc, bullet)
+        # (a heading with no bullets under it reads as a missing section to ATS parsers)
+        if exp["scope"]:
+            _add_heading(doc, "Scope & Responsibilities", level="sub")
+            for bullet in exp["scope"]:
+                _add_bullet(doc, bullet)
 
         # Achievements
-        _add_heading(doc, "Key Achievements", level="sub")
-        for bullet in exp["achievements"]:
-            _add_bullet(doc, bullet)
+        if exp["achievements"]:
+            _add_heading(doc, "Key Achievements", level="sub")
+            for bullet in exp["achievements"]:
+                _add_bullet(doc, bullet)
 
     # Earlier Roles
     _add_heading(doc, "Earlier Roles (selected):", level="sub")
