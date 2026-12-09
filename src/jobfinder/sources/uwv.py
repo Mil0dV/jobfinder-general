@@ -33,8 +33,12 @@ PROFILE_DIR = Path(os.getenv("UWV_PROFILE_DIR") or PROJECT_ROOT / ".jobfinder_uw
 CAPTURE_FILE = PROJECT_ROOT / ".jobfinder_uwv_capture.jsonl"
 STATE_FILE = PROJECT_ROOT / "uwv_reported.json"
 APP_URL = "https://mijn.uwv.nl/mijntaken/nog-doen"
-# The sollicitatie filing task (the "Uw sollicitatieactiviteiten doorgeven" task).
-TASK_URL = "https://mijn.uwv.nl/mijntaken/nog-doen/1-QWRJXF7"
+# The sollicitatie filing task ("Uw sollicitatieactiviteiten doorgeven"). UWV
+# mints a NEW task (new id, new 4-week Periode) every period and retires the
+# old one, so the id is not stable — discover it from the "nog doen" list
+# instead of hardcoding (a hardcoded id goes stale and files into a dead task).
+TASKS_URL = "https://mijn.uwv.nl/mijntaken/nog-doen"
+TASK_TITLE_RE = r"sollicitatieactiviteiten doorgeven"
 # Activity type for a normal job application ("Sollicitatie op vacature").
 ACTIVITY_TYPE = os.getenv("UWV_ACTIVITY_TYPE", "sollicitatie-op-vacature")
 
@@ -424,6 +428,42 @@ def _wait_for_count(page, expected: int, timeout: int = 15) -> int | None:
     return _activity_count(page)
 
 
+_PERIODE_RE = re.compile(
+    r"Periode:\s*(\d{2}-\d{2}-\d{4})\s*tot(?:\s*en\s*met)?\s*(\d{2}-\d{2}-\d{4})"
+)
+
+
+def _task_period(page) -> tuple[str, str] | None:
+    """The open task's reporting window ("Periode: dd-mm-jjjj tot en met …") as
+    (lo, hi) ISO dates, or None. UWV's real requirement boundary — applications
+    are selected by this, not by a rolling week count."""
+    try:
+        m = _PERIODE_RE.search(page.inner_text("body"))
+        if not m:
+            return None
+        fmt = "%d-%m-%Y"
+        return (
+            time.strftime("%Y-%m-%d", time.strptime(m.group(1), fmt)),
+            time.strftime("%Y-%m-%d", time.strptime(m.group(2), fmt)),
+        )
+    except Exception:
+        return None
+
+
+def unmark_reported(keys: list[str]) -> int:
+    """Remove keys from the reported store so they come back as pending
+    (e.g. jobs a previous run marked reported but never actually filed)."""
+    if not keys:
+        return 0
+    state = _load_state()
+    reported = set(state.get("reported", []))
+    before = len(reported)
+    reported.difference_update(keys)
+    state["reported"] = sorted(reported)
+    _save_state(state)
+    return before - len(reported)
+
+
 def _type(page, selector: str, value: str):
     """Click a field and type into it (real key events, for the date picker)."""
     page.click(selector)
@@ -711,10 +751,11 @@ def report_income(declaration_month: str | None = None, submit: bool = True) -> 
             "try again when it's free."
         )
         return False
+    headless = os.getenv("UWV_HEADED", "").lower() not in ("1", "true", "yes")
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
             str(PROFILE_DIR),
-            headless=False,
+            headless=headless,
             viewport=None,
             ignore_default_args=["--enable-automation"],
             args=["--disable-blink-features=AutomationControlled"],
@@ -725,11 +766,11 @@ def report_income(declaration_month: str | None = None, submit: bool = True) -> 
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.goto(INCOME_FORM_URL, wait_until="domcontentloaded", timeout=60000)
-            _wait_for_login(page)
+            _wait_for_login(page, headless=headless)
             if "inkomstenformulier" not in page.url:
                 # the form may only appear via the menu's "Inkomsten doorgeven"
                 page.goto(INCOME_URL, wait_until="domcontentloaded", timeout=60000)
-                _wait_for_login(page)
+                _wait_for_login(page, headless=headless)
                 for attempt in range(4):
                     _dismiss_banners(page)
                     _handle_session_modals(page)
@@ -921,7 +962,7 @@ def _relay_poll(since_ts: float):
         return None
 
 
-def _wait_for_login(page, timeout: int = 300, relay: bool = True):
+def _wait_for_login(page, timeout: int = 300, relay: bool = True, headless: bool = False):
     """Wait until we're past the DigiD login (up to `timeout` seconds).
 
     On the UWV login page ("Inloggen met DigiD") the DigiD button is clicked
@@ -994,10 +1035,13 @@ def _wait_for_login(page, timeout: int = 300, relay: bool = True):
                 pass
         # Phone relay: a code the phone saw in the DigiD SMS, typed for us.
         if relay and not relay_announced:
-            print(
-                "   2FA: type the code in the window, or the phone relay types it.",
-                flush=True,
-            )
+            if headless:
+                print("   2FA: waiting for the phone relay to type the code…", flush=True)
+            else:
+                print(
+                    "   2FA: type the code in the window, or the phone relay types it.",
+                    flush=True,
+                )
             relay_announced = True
         if relay and _digid_code_on_page(page) is None:
             got = _relay_poll(relay_since)
@@ -1042,7 +1086,7 @@ def _handle_session_modals(page) -> bool:
             return True
         if _modal_open(page, "session-expired"):
             print("   Session expired — log in again in the window…", flush=True)
-            page.goto(TASK_URL, wait_until="domcontentloaded", timeout=60000)
+            page.goto(TASKS_URL, wait_until="domcontentloaded", timeout=60000)
             _wait_for_login(page)
             return True
     except Exception:
@@ -1073,6 +1117,35 @@ def _dump_page(page, tag: str):
         print(f"   dump failed: {e}", flush=True)
 
 
+def _find_task_url(page) -> str | None:
+    """The current sollicitatie task's URL, discovered from the "nog doen" list.
+
+    UWV retires a task each period and mints a new one (new id), so the id is
+    not stable. Returns the href of the "Uw sollicitatieactiviteiten doorgeven"
+    task on the nog-doen list, or None."""
+    try:
+        if "/mijntaken/nog-doen" not in page.url:
+            page.goto(TASKS_URL, wait_until="domcontentloaded", timeout=60000)
+        # The task cards render client-side; give them a moment (and wait for
+        # the list itself) before scanning, or a fast run finds nothing.
+        try:
+            page.wait_for_selector("a[href*='/mijntaken/nog-doen/']", timeout=15000)
+        except Exception:
+            pass
+        page.wait_for_timeout(1500)
+        links = page.eval_on_selector_all(
+            "a",
+            "els => els.map(e => ({t: (e.innerText||'').replace(/\\s+/g,' ').trim(), h: e.href}))",
+        )
+        pat = re.compile(TASK_TITLE_RE, re.IGNORECASE)
+        for link in links:
+            if pat.search(link.get("t", "")) and "/mijntaken/nog-doen/" in link.get("h", ""):
+                return link["h"]
+    except Exception:
+        pass
+    return None
+
+
 def _reveal_form(page) -> bool:
     """Click the task's "Extra sollicitatieactiviteit doorgeven" button — the
     form (#activiteit & co.) is not on the page until that button is pressed."""
@@ -1087,7 +1160,7 @@ def _reveal_form(page) -> bool:
     return False
 
 
-def _file_all(page, pending: list[dict]) -> int:
+def _file_all(page, pending: list[dict], task_url: str) -> int:
     """Auto-file each pending job in the open form. Returns how many filed."""
     # UWV's session modals block the form: "bijna verlopen" has a verleng
     # button (click keeps the session); "is verlopen" needs a fresh DigiD.
@@ -1104,7 +1177,7 @@ def _file_all(page, pending: list[dict]) -> int:
             if "inloggen" in page.url or "digid" in page.url.lower():
                 _wait_for_login(page)
                 try:
-                    page.goto(TASK_URL, wait_until="domcontentloaded", timeout=60000)
+                    page.goto(task_url, wait_until="domcontentloaded", timeout=60000)
                 except Exception:
                     return 0
                 continue
@@ -1130,7 +1203,7 @@ def _file_all(page, pending: list[dict]) -> int:
                 return 0
             print(f"   Form not visible (attempt {attempt + 1}) — re-navigating…", flush=True)
             try:
-                page.goto(TASK_URL, wait_until="domcontentloaded", timeout=60000)
+                page.goto(task_url, wait_until="domcontentloaded", timeout=60000)
             except Exception:
                 return 0
 
@@ -1156,15 +1229,19 @@ def _file_all(page, pending: list[dict]) -> int:
             print(f"\n   ✗ {e}")
             print("   Skipping this one — the rest continue; re-run /uwv for leftovers.")
             continue
+        # Verify the filing actually landed BEFORE marking it reported — a
+        # submit that silently went nowhere (expired task, rejected date) must
+        # not be marked, or the job is lost from every later run.
+        count = _wait_for_count(page, (baseline or 0) + 1) if baseline is not None else None
+        if baseline is not None and (count is None or count < baseline + 1):
+            print(
+                f"\n   ✗ activity list shows {count}, expected {(baseline or 0) + 1} — "
+                "the submit did not land. NOT marking reported."
+            )
+            print("   Stopping — finish the rest manually, then run /uwv again.")
+            break
         if baseline is not None:
-            count = _wait_for_count(page, baseline + 1)
-            if count is not None and count < baseline + 1:
-                print(
-                    f"   ⚠ activity list shows {count}, expected {baseline + 1} "
-                    "(counting may be off — verify on the page)."
-                )
-            if count is not None:
-                baseline = count
+            baseline = count
         mark_reported([item["key"]])
         filed += 1
         print("   ✓ filed")
@@ -1172,28 +1249,16 @@ def _file_all(page, pending: list[dict]) -> int:
 
 
 def run() -> int:
-    """One reporting session: list the pending applications, then — after you
-    confirm — auto-file each of them in the browser (one DigiD login, zero
-    manual form-filling). Returns the number filed."""
-    pending = pending_reports()
-    print_pending(pending)
-    if not pending:
-        return 0
-
+    """One reporting session: discover UWV's CURRENT sollicitatie task, select
+    the unreported applications whose date falls in that task's Periode (UWV's
+    real boundary — not a rolling week count), then — after you confirm — file
+    them. Returns the number filed."""
     if not session_available():
         print(
             "\n   No UWV session yet — opening a browser to sign in with DigiD.\n"
             "   (Run `jobfinder --uwv` any time to re-login.)"
         )
         login()
-
-    try:
-        confirm = input(f"\n   File these {len(pending)} with UWV now? [Y/n] ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        confirm = "n"
-    if confirm not in ("", "y", "yes"):
-        print("   Aborted — nothing filed.")
-        return 0
 
     lock = PROFILE_DIR / "SingletonLock"
     if lock.exists():
@@ -1203,23 +1268,114 @@ def run() -> int:
         )
         return 0
 
+    # Headless when no human interaction is expected: the phone relay (or an
+    # already-saved DigiD session) drives 2FA, so the window — and the
+    # interruption — is unnecessary. Force headed with UWV_HEADED=1 (first
+    # login, or when the relay can't reach the page).
+    headless = os.getenv("UWV_HEADED", "").lower() not in ("1", "true", "yes")
     sync_playwright = _require_playwright()
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
             str(PROFILE_DIR),
-            headless=False,
+            headless=headless,
             viewport=None,
             ignore_default_args=["--enable-automation"],
             args=["--disable-blink-features=AutomationControlled"],
         )
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(TASK_URL, wait_until="domcontentloaded", timeout=60000)
-        _wait_for_login(page)
-        # The login redirect may have landed us somewhere other than the task
-        # (ReturnUrl is honoured late or not at all) — make sure we're on the form.
-        if "#activiteit" not in page.content():
-            page.goto(TASK_URL, wait_until="domcontentloaded", timeout=60000)
-        filed = _file_all(page, pending)
+        page.goto(TASKS_URL, wait_until="domcontentloaded", timeout=60000)
+        _wait_for_login(page, headless=headless)
+        # Discover the CURRENT sollicitatie task — UWV mints a new one (new id,
+        # new Periode) each period, so never hardcode the id.
+        task_url = _find_task_url(page)
+        if not task_url:
+            print(
+                "\n   ✗ Could not find the sollicitatie task on the Mijn UWV task list.\n"
+                "     (Is there an open 'Uw sollicitatieactiviteiten doorgeven' task?)"
+            )
+            try:
+                ctx.close()
+            except Exception:
+                pass
+            return 0
+        page.goto(task_url, wait_until="domcontentloaded", timeout=60000)
+        try:
+            page.wait_for_selector("text=Periode", timeout=15000)
+        except Exception:
+            pass
+        page.wait_for_timeout(1500)
+        period = _task_period(page)
+        if not period:
+            print(f"\n   ✗ Could not read the task's Periode from {task_url}.")
+            try:
+                ctx.close()
+            except Exception:
+                pass
+            return 0
+        lo, hi = period
+        print(f"   Task: {task_url}")
+        print(f"   Periode: {lo} tot en met {hi}")
+
+        # Select by UWV's actual boundary: unreported applications whose date
+        # falls in this task's Periode (not a rolling week count).
+        from jobfinder.ui.tui import load_decisions
+
+        reported = set(_load_state().get("reported", []))
+        pending = []
+        for key, rec in load_decisions().items():
+            if not isinstance(rec, dict) or rec.get("decision") != "applied":
+                continue
+            if key in reported:
+                continue
+            d = _date_dmy(rec.get("ts", ""))
+            if not d:
+                continue  # no parseable date — leave for manual handling
+            iso = f"{d[6:10]}-{d[3:5]}-{d[0:2]}"
+            if not (lo <= iso <= hi):
+                continue
+            pending.append(
+                {
+                    "key": key,
+                    "company": rec.get("company", ""),
+                    "title": rec.get("title", ""),
+                    "ts": rec.get("ts", ""),
+                }
+            )
+        try:
+            from jobfinder.documents.cover_letter import load_jobs_from_csv
+
+            by_key = {r.get("key", ""): r for r in load_jobs_from_csv() if r.get("key")}
+            for item in pending:
+                row = by_key.get(item["key"])
+                if row:
+                    item["url"] = row.get("url", "")
+                    item["location"] = row.get("location", "")
+        except Exception:
+            pass
+        pending.sort(key=lambda x: x.get("ts") or "")
+
+        print_pending(pending)
+        if not pending:
+            print("   ✓ Nothing to file in this Periode.")
+            try:
+                ctx.close()
+            except Exception:
+                pass
+            return 0
+
+        try:
+            confirm = input(f"\n   File these {len(pending)} with UWV now? [Y/n] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            confirm = "n"
+        if confirm not in ("", "y", "yes"):
+            print("   Aborted — nothing filed.")
+            try:
+                ctx.close()
+            except Exception:
+                pass
+            return 0
+
+        filed = _file_all(page, pending, task_url)
         try:
             ctx.close()
         except Exception:

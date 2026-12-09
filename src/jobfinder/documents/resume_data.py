@@ -5,7 +5,9 @@ wizard's import_resume() copies your resume here in whatever format you have). T
 structured resume.json used by the tailoring and cover-letter code is *derived* from
 it: parsed once by Claude and cached. It is regenerated automatically whenever the
 source content changes, detected via a content hash stored in resume.json under
-"_source_hash".
+"_source_hash" — unless resume.json was edited by hand since it was derived
+("_content_hash" no longer matches, or is absent): then it is kept, with a warning, because
+re-parsing would silently throw those edits away.
 
 If no source file is present, a hand-written resume.json is used as-is (see
 resume.json.example). All of these files are gitignored — they're personal data.
@@ -106,6 +108,17 @@ def _docx_hash(path: str) -> str:
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def _content_hash(data: dict) -> str:
+    """Hash of the resume content itself (bookkeeping keys excluded)."""
+    body = {k: v for k, v in data.items() if not k.startswith("_")}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _hand_edited(cached: dict) -> bool:
+    """resume.json is not exactly what the parser wrote: someone edited it."""
+    return cached.get("_content_hash") != _content_hash(cached)
+
+
 def _parse_resume_text_to_json(text: str) -> dict:
     """Use Claude to parse resume text into the structured JSON schema."""
     client = _get_client()
@@ -142,6 +155,7 @@ def _generate_json_from_source(source_path: str) -> dict:
     print(f"   Parsing {os.path.basename(source_path)} into resume.json with Claude...")
     data = _parse_resume_text_to_json(extract_resume_text(source_path))
     data["_source_hash"] = _docx_hash(source_path)
+    data["_content_hash"] = _content_hash(data)
     with open(RESUME_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
     return data
@@ -177,6 +191,13 @@ def get_resume_data() -> dict:
         current_hash = _docx_hash(source_path)
         if cached and cached.get("_source_hash") == current_hash:
             data = cached
+        elif cached and _hand_edited(cached):
+            print(
+                f"   ⚠ {os.path.basename(source_path)} changed, but resume.json has edits of its "
+                "own — keeping resume.json.\n     Make the same change there, or delete "
+                "resume.json to derive it from the source again."
+            )
+            data = cached
         else:
             if cached:
                 print(f"   {os.path.basename(source_path)} changed -- regenerating resume.json...")
@@ -191,6 +212,7 @@ def get_resume_data() -> dict:
         sys.exit(1)
 
     data.pop("_source_hash", None)
+    data.pop("_content_hash", None)
     _base_resume = _validate_resume_data(data)
     return _base_resume
 
@@ -216,6 +238,7 @@ def import_resume(path: str) -> dict:
 
     data = _generate_json_from_source(dest)
     data.pop("_source_hash", None)
+    data.pop("_content_hash", None)
     _base_resume = _validate_resume_data(data)
     return _base_resume
 
