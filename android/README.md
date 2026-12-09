@@ -104,5 +104,5 @@ $ADB -s "$($ADB devices | awk '$2=="device" && $1 !~ /^emulator-/ {print $1; exi
   `npx -y firebase-tools@latest apps:sdkconfig ANDROID <APP_ID> --project dog-o-meter`.
 - `app/src/main/assets/resume.txt` — plain-text resume. Regenerate from the
   repo root with:
-  `uv run python -c "from resume_data import resume_as_text; print(resume_as_text())" > android/app/src/main/assets/resume.txt`
+  `uv run python -c "from jobfinder.documents.resume_data import resume_as_text; print(resume_as_text())" > android/app/src/main/assets/resume.txt`
 - `app/src/main/assets/styleguide.md` — copy of `Cover-letter styleguide.md`.

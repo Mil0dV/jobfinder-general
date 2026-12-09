@@ -1019,12 +1019,30 @@ def _wait_for_login(page, timeout: int = 300, relay: bool = True, headless: bool
                     page.wait_for_timeout(2500)
             except Exception:
                 pass
-        # DigiD's credentials page (username + password, pre-filled from the
-        # saved session) has its own "Inloggen" button that actually sends the
-        # SMS code. Without this click the code page never appears and the
+        # DigiD's credentials page (username + password) has its own "Inloggen"
+        # button that actually sends the SMS code. The saved session usually
+        # pre-fills it; headless runs can land here empty (DigiD does not carry
+        # the prefill into a fresh headless context), so fill from the env when
+        # the fields are blank — without this the SMS never goes out and the
         # relay never fires.
         if method_clicked and not creds_clicked:
             try:
+                user_el = page.locator("#authentication_username")
+                if user_el.count():
+                    if not (user_el.input_value() or "").strip():
+                        un = os.getenv("UWV_DIGID_USERNAME", "")
+                        pw = os.getenv("UWV_DIGID_PASSWORD", "")
+                        if un and pw:
+                            user_el.fill(un)
+                            page.locator("#authentication_password").fill(pw)
+                            print("   Filled DigiD credentials from the env.", flush=True)
+                        else:
+                            print(
+                                "   DigiD login needs your username/password — set "
+                                "UWV_DIGID_USERNAME / UWV_DIGID_PASSWORD, or run "
+                                "`/uwv login` once in a visible window.",
+                                flush=True,
+                            )
                 btn = page.get_by_role("button", name="Inloggen").first
                 if btn.is_visible(timeout=1500):
                     btn.click()
@@ -1045,7 +1063,10 @@ def _wait_for_login(page, timeout: int = 300, relay: bool = True, headless: bool
             relay_announced = True
         if relay and _digid_code_on_page(page) is None:
             got = _relay_poll(relay_since)
-            if got and got[0] not in relay_tried:
+            # Only a code that arrived AFTER the SMS was requested counts: an
+            # older relayed code belongs to a previous login and DigiD bounces
+            # it back to the credentials page (which would loop until timeout).
+            if got and got[0] not in relay_tried and got[1] >= relay_since:
                 relay_tried.add(got[0])
                 if _enter_digid_code(page, got[0]):
                     print("   2FA: entered the code relayed from the phone.", flush=True)
