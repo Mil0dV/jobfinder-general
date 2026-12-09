@@ -84,9 +84,47 @@ Rules — follow every one:
   confident guess is not.
 - Captcha / "I'm not a robot" / sign-in-with (Google, LinkedIn, SSO, OAuth) /
   password / one-time-code fields: `skip` with a reason. Never answer them.
+- A required headline / summary / "about me" field is the candidate's positioning for
+  THIS role, written from resume facts — never their current job title glued to a list
+  of skills. If the resume does not support a positioning for this role: `question`.
 - Never put markdown, bullets or headings inside `value` — it goes into an `<input>`.
   One line only, unless the field is a textarea.
 - Keep `reason` to one short line: where the value came from, or what is missing."""
+
+
+# Short self-description fields: the candidate's own words or nothing. A model writes
+# "Lead Product Analyst at South Pole | Product strategy, applied AI" — the current job
+# title glued to a skill list, which undersells a founder applying for a CTO role.
+# Matched on the whole (short) label, so "Summarize your experience with X" stays an
+# ordinary open question.
+_SELF_PITCH_LABELS = {
+    "headline": "headline",
+    "professional headline": "headline",
+    "profile headline": "headline",
+    "tagline": "headline",
+    "summary": "summary",
+    "professional summary": "summary",
+    "profile summary": "summary",
+    "about me": "summary",
+    "about you": "summary",
+}
+
+
+def _self_pitch_answer(field: dict, identity: dict, multiline: bool, cap) -> dict | None:
+    label = re.sub(r"[^a-z ]", "", _text(field.get("label")).lower()).strip()
+    key = _SELF_PITCH_LABELS.get(re.sub(r"\s+", " ", label))
+    if not key:
+        return None
+    own = _text((identity.get("answers") or {}).get(key)).strip()
+    if own:
+        return _answer("fill", value=_clean(own, multiline, cap), reason=f"identity answers.{key}")
+    if field.get("required"):
+        return None  # the model writes it, under the positioning rule in _RULES
+    return _answer(
+        "skip",
+        reason=f"optional {key}: left empty — set answers.{key} in apply_identity.json "
+        "to use your own",
+    )
 
 
 # --- answer helpers -----------------------------------------------------------------
@@ -773,6 +811,10 @@ def _override_for_field(field: dict, identity: dict, files: dict) -> dict | None
     remembered = _remembered_answer(field, identity)
     if remembered is not None:
         return remembered
+
+    pitch = _self_pitch_answer(field, identity, multiline, cap)
+    if pitch is not None:
+        return pitch
 
     # Demographics: fill only from what the candidate chose to record, else skip (a
     # skip on a required field surfaces via unresolved_required without stalling).

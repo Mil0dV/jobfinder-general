@@ -279,7 +279,10 @@ engine can read a confirmation off becomes `applied`.
   model: `autocomplete` tokens, then label/name rules (name, email, phone, location,
   links, salary, work authorization, how-heard, stored `answers`/`custom_answers`),
   consent (privacy checked, marketing/account/data-sharing **never** unless the dossier
-  allows it), demographics only when recorded, uploads. A captcha/SSO/password field is
+  allows it), demographics only when recorded, uploads. A short self-description field (Headline, Summary, About me — whole-label match) takes
+  `answers.headline`/`answers.summary` from the dossier, stays empty when optional, and only
+  a required one goes to the model, told to position the candidate for this role (it wrote
+  "current job title | skill list"). A captcha/SSO/password field is
   `skip`ped — and never listed as an unanswered question (`unresolved_required`), since
   nothing the candidate could add would fill it. How-heard questions (and their "please specify (who referred you / which job post)"
   follow-up) are answered from where the job was found (`FOUND_VIA[job.source]`, passed

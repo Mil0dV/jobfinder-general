@@ -901,3 +901,23 @@ def test_without_a_letter_the_box_is_left_alone_and_the_prompt_says_why():
     assert 0 not in _overrides([field], docs={**_DOCS, "cover_letter": ""})
     prompt = mapping.build_answer_prompt([field], {}, _identity(), {"cover_letter": ""})
     assert "being written in parallel" in prompt
+
+
+def test_an_optional_headline_is_left_empty_unless_the_candidate_wrote_one():
+    def field(label, required=False):
+        return {"index": 0, "label": label, "type": "text", "tag": "input", "name": "",
+                "required": required, "options": [], "value": "", "max_length": None}  # fmt: skip
+
+    forced = mapping.identity_overrides([field("Headline")], {}, {})
+    assert forced[0]["action"] == "skip" and "answers.headline" in forced[0]["reason"]
+    own = {"answers": {"headline": "Technical founder, climate tech"}}
+    assert mapping.identity_overrides([field("Headline")], own, {})[0]["value"] == (
+        "Technical founder, climate tech"
+    )
+    # required: left to the model, which is told not to glue a job title to skills
+    assert 0 not in mapping.identity_overrides([field("Headline*", required=True)], {}, {})
+    assert "positioning for\n  THIS role" in mapping._RULES
+    # an open question that merely mentions a summary is not a self-description
+    assert 0 not in mapping.identity_overrides(
+        [field("Summary of your experience with Kubernetes")], {}, {}
+    )
