@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!-- Plain hand-rolled HTML application form (small employer, no ATS): a radio group
+     in a fieldset, a select whose first option is an empty placeholder, and a
+     name-only input with no label at all. Fixture for tests/test_apply_form.py. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Careers — Groen Stroom B.V.</title>
+  </head>
+  <body>
+    <h1>Energy Transition Analyst</h1>
+    <p>Please complete every required field before submitting.</p>
+    <form action="/sollicitatie" method="post">
+      <p>
+        <label>Full name (required)</label>
+        <input type="text" name="naam" maxlength="120" />
+      </p>
+      <p>
+        <input type="text" name="breng_datum" />
+      </p>
+      <fieldset>
+        <legend>Work authorization *</legend>
+        <label><input type="radio" name="work_permit" value="eu" /> I hold an EU passport</label>
+        <label><input type="radio" name="work_permit" value="permit" checked /> I need a residence
+          permit</label>
+        <label><input type="radio" name="work_permit" value="sponsor" /> I need visa sponsorship</label>
+      </fieldset>
+      <p>
+        <label for="hours">Weekly availability</label>
+        <select id="hours" name="hours_per_week">
+          <option value="">-- choose --</option>
+          <option value="32">32 hours</option>
+          <option value="36">36 hours</option>
+          <option value="40" selected>40 hours</option>
+        </select>
+      </p>
+      <p>
+        <label for="why">Why do you want to work here?</label>
+        <textarea id="why" name="why" rows="5"></textarea>
+      </p>
+      <p>
+        <label for="cv">Curriculum vitae</label>
+        <input id="cv" type="file" name="cv" accept="application/pdf" />
+      </p>
+      <p>
+        <label for="subscribe">
+          <input id="subscribe" type="checkbox" name="subscribe" value="1" />
+          Keep me posted about new vacancies
+        </label>
+      </p>
+      <p><input type="submit" value="Verstuur sollicitatie" /></p>
+    </form>
+  </body>
+</html>

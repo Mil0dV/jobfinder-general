@@ -21,7 +21,6 @@ import imaplib
 import json
 import re
 import sys
-from email.header import decode_header, make_header
 
 from jobfinder.config.paths import PROJECT_ROOT
 from jobfinder.llm.client import get_client
@@ -71,7 +70,9 @@ def _applied_jobs() -> list:
     with open(PROJECT_ROOT / "jobs.csv", newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             if fs.job_key(row) in applied:
-                jobs.append({"company": row["company"], "title": row["title"], "key": fs.job_key(row)})
+                jobs.append(
+                    {"company": row["company"], "title": row["title"], "key": fs.job_key(row)}
+                )
     return jobs
 
 
@@ -156,7 +157,11 @@ def main() -> None:
         verdict = _judge(system, applied, rec, body)
         status = verdict["status"]
         text = f"{rec.get('subject', '')}\n{body}".lower()
-        if status == "invited" and any(p in text for p in task) and not any(p in text for p in talk):
+        if (
+            status == "invited"
+            and any(p in text for p in task)
+            and not any(p in text for p in talk)
+        ):
             status = "action_needed"  # same demotion as Heuristics.demoteTask
         if status in ("invited", "action_needed") and re.search(
             r"security code|verification code|verify your email", rec.get("subject", ""), re.I
@@ -180,7 +185,10 @@ def main() -> None:
         )
         writes.append(
             {
-                "update": {"name": sync._doc_name("replies", doc_id), "fields": fs._enc_fields(fields)},
+                "update": {
+                    "name": sync._doc_name("replies", doc_id),
+                    "fields": fs._enc_fields(fields),
+                },
                 "updateMask": {"fieldPaths": list(fields)},
             }
         )

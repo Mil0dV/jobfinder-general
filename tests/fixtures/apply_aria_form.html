@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!-- A JS-rendered application form: no <form> element at all, every control labelled
+     through aria-labelledby, a custom (non-native) dropdown and a role="checkbox"
+     consent box — the Ashby/Workday-style markup a scraper cannot reach with
+     `form input`. Fixture for tests/test_apply_form.py. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Application — Northwind Carbon Removal</title>
+  </head>
+  <body>
+    <div id="app" data-rendered="react">
+      <h2>About you</h2>
+      <div class="form-row">
+        <div id="lbl-name">Full name</div>
+        <input id="f-name" aria-labelledby="lbl-name" data-testid="fullname" aria-required="true"
+               inputmode="text" autocomplete="name" />
+      </div>
+      <div class="form-row">
+        <div id="lbl-email">Email address</div>
+        <span id="help-email">Use a personal address; work addresses delay the process.</span>
+        <input id="f-email" aria-labelledby="lbl-email" aria-describedby="help-email" type="email"
+               aria-required="true" />
+      </div>
+      <div class="form-row">
+        <div id="lbl-timezone">Time zone</div>
+        <div id="f-timezone" role="combobox" aria-labelledby="lbl-timezone" aria-required="true"
+             tabindex="0">
+          <span role="placeholder">Select a time zone</span>
+          <ul>
+            <li role="option" data-value="UTC+1">Amsterdam (UTC+1)</li>
+            <li role="option" data-value="UTC+0">London (UTC+0)</li>
+            <li role="option" data-value="UTC-5">New York (UTC-5)</li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>Questions</h2>
+      <div class="form-row">
+        <div id="lbl-why">Why this company? (required)</div>
+        <div id="f-why" contenteditable="true" role="textbox" aria-labelledby="lbl-why"
+             data-multiline="true"></div>
+      </div>
+      <div class="form-row">
+        <div id="lbl-consent">Consent</div>
+        <div id="f-consent" role="checkbox" aria-checked="false" tabindex="0"
+             aria-labelledby="lbl-consent" data-testid="consent-box">
+          I consent to Northwind storing my application data for 12 months
+        </div>
+      </div>
+      <div class="cf-turnstile" data-sitekey="0x4AAA0secret"></div>
+      <button type="button" data-testid="submit">Send application</button>
+    </div>
+  </body>
+</html>

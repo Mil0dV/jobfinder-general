@@ -12,6 +12,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dev.milo.jobfinder.Notifications
+import dev.milo.jobfinder.data.DigidSmsPoller
 import dev.milo.jobfinder.data.InboxScanner
 import dev.milo.jobfinder.data.Mail
 import dev.milo.jobfinder.data.ScanState
@@ -29,6 +30,12 @@ class InboxWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        // DigiD 2FA relay: read recent DigiD SMS from the provider and relay any
+        // code to the laptop. Independent of the Gmail inbox scan below — it runs
+        // even when Mail isn't configured.
+        runCatching {
+            DigidSmsPoller.pollOnce(applicationContext, System.currentTimeMillis() - 30 * 60 * 1000L)
+        }
         if (!Mail.configured) return@withContext Result.success()
         // Shared instances, not fresh ones: the UI holds the same Store, and two
         // copies of an in-memory-cached, whole-file-rewritten JSON store lose

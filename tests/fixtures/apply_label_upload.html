@@ -1,0 +1,10 @@
+<!doctype html>
+<html><body>
+<!-- Workable's resume upload (Dec 2026): the hidden file input and its visible
+     "Choose file" <label for=…> sit in different containers. -->
+<form>
+  <div><span id="res_label">Resume *</span></div>
+  <div class="dz"><input type="file" id="cv_input" name="resume" style="opacity:0;position:absolute;width:1px;height:1px" required aria-labelledby="res_label"></div>
+  <div><label role="button" for="cv_input" tabindex="0">Choose file</label></div>
+</form>
+</body></html>

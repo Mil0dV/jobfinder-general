@@ -82,6 +82,7 @@ MARVIN_PREFERRED_MODEL = os.getenv("MARVIN_PREFERRED_MODEL", "qwen3.8-27b")
 MARVIN_THINKING = (os.getenv("MARVIN_THINKING") or "low").strip().lower()
 MARVIN_TELLCHECK_THINKING = (os.getenv("MARVIN_TELLCHECK_THINKING") or "off").strip().lower()
 MARVIN_KEY = os.getenv("MARVIN_KEY", "")
+MARVIN_ALL = (os.getenv("MARVIN_ALL") or "").strip().lower() in ("1", "true", "yes")
 
 
 def marvin_loaded_models(timeout: float = 3) -> set[str] | None:
@@ -121,6 +122,11 @@ def _probe_marvin(timeout: float = 3) -> bool:
     if MARVIN_READY and not _marvin_pinned:
         MARVIN_MODEL = (
             MARVIN_PREFERRED_MODEL if MARVIN_PREFERRED_MODEL in loaded else _DEFAULT_MARVIN_MODEL
+        )
+    if MARVIN_ALL and MARVIN_READY and MARVIN_MODEL not in loaded:
+        # MARVIN_ALL pins one model for every tier; if it is not loaded, use whatever is.
+        MARVIN_MODEL = (
+            _DEFAULT_MARVIN_MODEL if _DEFAULT_MARVIN_MODEL in loaded else next(iter(loaded))
         )
     return MARVIN_READY
 
@@ -337,6 +343,15 @@ class _OpenRouterMessages:
         return headers
 
     def _backend_for(self, model, allow_marvin: bool = True) -> dict:
+        if MARVIN_ALL and MARVIN_READY:
+            # Everything to the rig — fast tier included (OpenRouter credits out).
+            return {
+                "url": f"{MARVIN_BASE_URL}/chat/completions",
+                "key": MARVIN_KEY,
+                "model": MARVIN_MODEL,
+                "name": "marvin",
+                "requested": model,
+            }
         if allow_marvin and MARVIN_READY and (model or "") == MARVIN_MODEL:
             return {
                 "url": f"{MARVIN_BASE_URL}/chat/completions",

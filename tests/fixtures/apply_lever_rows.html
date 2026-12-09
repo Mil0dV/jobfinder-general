@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<!-- Lever's own application markup, as served live in Nov 2026 (verified against a
+     jobs.lever.co posting page): the <label> wraps the entire row, the caption is a
+     sibling <div class="application-label">, the required mark is
+     <span class="required">✱</span> (U+2731), the CV input is hidden by opacity (not
+     display:none) inside a styled <a>, and the control's container also holds the
+     field's live status text. Fixture for tests/test_apply_form.py — real Chromium. -->
+<html lang="en">
+  <head>
+    <title>Senior Software Engineer — Jobgether</title>
+    <style>
+      /* Lever hides the real input behind opacity, so it stays visible() to us. */
+      .invisible-resume-upload { opacity: 0; width: 230px; height: 40px; }
+    </style>
+  </head>
+  <body>
+    <div id="lever-job-page">
+      <form class="application-form">
+        <label class="application-form-field">
+          <div class="application-label">Resume/CV <span class="required">✱</span></div>
+          <div class="application-field">
+            <a href="#" class="postings-btn template-btn-utility visible-resume-upload">
+              <svg class="icon" width="16" height="16" viewBox="0 0 16 16"><path d="M4 3"/></svg>
+              ATTACH RESUME/CV
+              <input type="file" name="resume" class="application-file-input invisible-resume-upload" />
+            </a>
+            <span class="resume-upload-status">Couldn't auto-read resume.</span>
+          </div>
+        </label>
+
+        <label class="application-form-field">
+          <div class="application-label">Full name<span class="required">✱</span></div>
+          <div class="application-field">
+            <input type="text" data-qa="name-input" name="name" required="" />
+          </div>
+        </label>
+
+        <label class="application-form-field">
+          <div class="application-label">Email<span class="required">✱</span></div>
+          <div class="application-field">
+            <input name="email" data-qa="email-input" type="email" />
+          </div>
+        </label>
+
+        <label class="application-form-field">
+          <div class="application-label">Current location </div>
+          <div class="application-field">
+            <input class="location-input" name="location" type="text" maxlength="100" />
+            <span class="location-error">No location found. Try entering a different location</span>
+            <span class="spinner">Loading</span>
+          </div>
+        </label>
+
+        <label class="application-form-field">
+          <div class="application-label">Where do you need to work from? </div>
+          <div class="application-field">
+            <input type="text" name="work_location" />
+            <span class="loc-note">No location found. Try entering a different location</span>
+          </div>
+        </label>
+
+        <div class="h-captcha" data-sitekey="0x1234567890abcdef"
+             style="width:100%;height:0;overflow:hidden"></div>
+        <input type="hidden" name="h-captcha-response" />
+        <button type="submit" class="postings-btn">Apply now</button>
+      </form>
+    </div>
+  </body>
+</html>

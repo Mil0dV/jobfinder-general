@@ -701,12 +701,60 @@ def _card_lines(term, job, idx, total, expanded, scroll, undo_left, counts):
 
     footer = (
         f"{RED}← pass{RESET}   {GREEN}→ like{RESET}   "
-        f"{DIM}a apply · d/c details · o open · q finish{RESET}"
+        f"{DIM}a apply → shell · f auto-apply (review → send) · d/c/o details · q finish{RESET}"
     )
     lines += ["", "  " + footer]
     if undo_left is not None:
         lines.append(f"  {MAGENTA}↶ u to undo last choice ({undo_left:.0f}s){RESET}")
+    for b in bg_status():
+        lines.append(f"  {CYAN}{b}{RESET}")
     return lines, scroll
+
+
+_BG_CTX = None  # cli._Ctx shared across the deck session (background resumes)
+
+
+def bg_status() -> list:
+    """One line per still-running background generation, for the card footer."""
+    ctx = _BG_CTX
+    if not ctx or not ctx.bgs:
+        return []
+    return [f"⏳ generating in background: {b['label']}" for b in ctx.bgs if b["thread"].is_alive()]
+
+
+def _auto_apply_card(job) -> None:
+    """Run auto-apply for one card with review; the caller wraps it in `term.suspend()`.
+
+    The documents get written, the real form is opened (in a visible browser) and
+    planned, and the plan is shown: send it, correct fields first, or leave it.
+    """
+    from jobfinder.apply import engine
+
+    try:
+        print(
+            "\n   A browser window opens with the form. You review the plan here before "
+            "anything is sent;\n   if the page asks you to verify you are human, tick it there."
+        )
+        result = engine.apply_job(job, mode="review")
+    except Exception as e:  # a broken board must never kill the deck
+        print(f"\n   Auto-apply failed: {type(e).__name__}: {e}")
+        return
+    engine.report(result)
+    input("\n   ↵ back to the deck ")
+
+
+def auto_apply_menu(term, decisions) -> None:
+    """Queue the best saved general roles through auto-apply, each one reviewed."""
+    from jobfinder.apply import batch
+
+    print("\n🤖 Auto-apply — best saved general roles (each plan is reviewed before sending)")
+    jobs = batch.candidates(general_only=True, max_jobs=batch.DEFAULT_MAX_JOBS)
+    if not jobs:
+        print(batch.describe_source_support())
+    else:
+        batch.run_queue(jobs=jobs, mode="review")
+    decisions.update(load_decisions())
+    input("\n   ↵ back to the menu ")
 
 
 def swipe_screen(term, deck, decisions):
@@ -810,11 +858,43 @@ def swipe_screen(term, deck, decisions):
                 [opener, job["url"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
         elif key == "a":
-            with term.suspend():
-                from jobfinder.cli import _run_interactive
+            # One apply path: generate what's missing (cover letter streams
+            # live, resume in the background — documents that already exist in
+            # applications/ are skipped), open the posting in the browser, then
+            # drop into the interactive shell with this job active (/sal, /aq,
+            # /did, /redo …). /exit returns to the deck.
+            global _BG_CTX
+            from jobfinder.cli import _Ctx, _generate_apply, _resolve_job_context, _run_interactive
 
+            if _BG_CTX is None:
+                _BG_CTX = _Ctx()
+            if job.get("url"):
+                opener = "open" if sys.platform == "darwin" else "xdg-open"
+                subprocess.Popen(
+                    [opener, job["url"]],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            role_desc = ""
+            with term.suspend():
                 try:
-                    _run_interactive(initial_job=job)
+                    _j, role_desc = _resolve_job_context({"job": job})
+                    if not role_desc:
+                        print("   Could not fetch the job description — nothing to generate.")
+                    else:
+                        _generate_apply(job, role_desc, ctx=_BG_CTX)
+                        running = [b for b in _BG_CTX.bgs if b["thread"].is_alive()]
+                        if running:
+                            print(
+                                "   ⏳ Still generating in the background: "
+                                + ", ".join(b["label"] for b in running)
+                            )
+                except KeyboardInterrupt:
+                    print("\n   (generation cancelled)")
+                except Exception as e:
+                    print(f"\n   ✗ Generation failed: {type(e).__name__}: {e}")
+                try:
+                    _run_interactive(initial_job=job, ctx=_BG_CTX, role_desc=role_desc)
                 except (KeyboardInterrupt, EOFError):
                     pass
             # Back to the deck, same card — unless the shell decided it
@@ -822,6 +902,17 @@ def swipe_screen(term, deck, decisions):
             decisions.update(load_decisions())
             card_key = job_key(job)
             if card_key in decisions:
+                undo, expanded, scroll = None, None, 0
+                i += 1
+        elif key in ("f", "F"):
+            # Auto-apply: plan the form, review the plan, send what was approved.
+            with term.suspend():
+                try:
+                    _auto_apply_card(job)
+                except (KeyboardInterrupt, EOFError):
+                    pass
+            decisions.update(load_decisions())
+            if job_key(job) in decisions:
                 undo, expanded, scroll = None, None, 0
                 i += 1
         elif key in ("q", "ESC"):
@@ -940,6 +1031,17 @@ def _invites_waiting() -> int:
         return waiting_count()
     except Exception:
         return 0
+
+
+def _uwv_income_due() -> bool:
+    """True when this month's zero-income declaration is not filed yet.
+    False when the UWV module is unavailable (sync off / no profile)."""
+    try:
+        from jobfinder.sources import uwv
+
+        return uwv.income_due()
+    except Exception:
+        return False
 
 
 def replies_screen(term):
@@ -1066,6 +1168,7 @@ def run_tui():
             refresh_decisions(decisions)  # …and whatever the liveness scan dropped
             liked_waiting = len(liked_from_csv(decisions))
             invites = _invites_waiting()
+            income_due = _uwv_income_due()
             choice = menu_select(
                 term,
                 "🌱 Climate & Green Tech Job Finder",
@@ -1076,16 +1179,44 @@ def run_tui():
                     "General roles (non-climate, saved)",
                     "Review undecided saved jobs",
                     f"Apply to liked jobs{f' (♥ {liked_waiting})' if liked_waiting else ''}",
+                    "Auto-apply best general roles (dry run)",
                     f"Replies{f' (✉ {invites})' if invites else ''}",
+                    (
+                        "💶 File zero-income declaration (UWV)"
+                        if income_due
+                        else "Zero-income declaration filed ✓"
+                    ),
                     "Quit",
                 ],
                 footer="↑/↓ move · Enter select · q quit",
             )
-            if choice in (None, 7):
+            if choice in (None, 9):
                 return None
 
-            if choice == 6:  # what companies wrote back (scanned by the Android app)
+            if choice == 8:  # monthly zero-income declaration to UWV
+                with term.suspend():
+                    try:
+                        from jobfinder.sources import uwv
+
+                        if not uwv.income_due():
+                            print("\n   This month's zero-income declaration is already filed. ✓")
+                        else:
+                            uwv.report_income(submit=True)
+                        input("\n   ↵ back to the menu ")
+                    except (KeyboardInterrupt, EOFError):
+                        pass
+                continue
+
+            if choice == 7:  # what companies wrote back (scanned by the Android app)
                 replies_screen(term)
+                continue
+
+            if choice == 6:  # unattended applications on the best general roles
+                with term.suspend():
+                    try:
+                        auto_apply_menu(term, decisions)
+                    except (KeyboardInterrupt, EOFError):
+                        pass
                 continue
 
             if choice == 5:  # liked-but-not-applied jobs → interactive queue

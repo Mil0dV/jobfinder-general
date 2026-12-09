@@ -279,7 +279,7 @@ def _ask_preferences(resume: dict) -> dict:
         default="English",
     )
     answers["drunk_mode"] = _yes(
-        'Enable "drunk draft" cover letters for supermatches? (deliberately loose, '
+        'Offer "drunk draft" cover letters for supermatches? (deliberately loose, '
         "unfiltered first drafts meant to be hand-rewritten)",
         default=False,
     )
@@ -470,7 +470,9 @@ def run_setup() -> bool:
 
     print("\nOptional: point me at 1-2 cover letters you've written and I'll build a")
     print("personal style guide from them (otherwise a neutral built-in style is used).")
-    sample = _input(f"Path(s) to sample letter(s) ({SUPPORTED_LABEL}), comma-separated (Enter to skip)")
+    sample = _input(
+        f"Path(s) to sample letter(s) ({SUPPORTED_LABEL}), comma-separated (Enter to skip)"
+    )
     if sample:
         _generate_style_guide([p.strip() for p in sample.split(",") if p.strip()])
 

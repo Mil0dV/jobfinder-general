@@ -389,6 +389,122 @@ class FirebaseSync:
     def remote_description_keys(self) -> set:
         return {doc_id for doc_id, _ in self._list_all("descriptions", key_only=True)}
 
+    # --- DigiD 2FA relay (the Android app writes, this side reads) --------------
+
+    def push_digid_code(self, code: str, ts: str):
+        """Publish a DigiD login code relayed from the phone (testing aid —
+        `cli.py --uwv relay-test`). Doc id is the code itself, so a repeated
+        code is one doc, not two."""
+        self._commit(
+            [
+                {
+                    "update": {
+                        "name": self._doc_name("digid_codes", code),
+                        "fields": _enc_fields({"code": code, "ts": ts}),
+                    }
+                }
+            ]
+        )
+
+    def latest_digid_code(self, since_ts: float) -> tuple[str, float] | None:
+        """The newest relayed DigiD code sent at/after `since_ts` (unix seconds),
+        as (code, sent_unix_ts) — or None. Best-effort: sync errors are the
+        caller's problem, not a crash mid-login.
+
+        Primary path: the phone relay (the Android app writes `digid_codes`).
+        Fallback: when the phone is connected over adb, read the DigiD SMS
+        straight off the device — the relay depends on Firestore writes, which
+        can be quota-throttled (429), and adb needs no such quota."""
+        best: tuple[str, float] | None = None
+        try:
+            for _, rec in self._list_all("digid_codes"):
+                code = str(rec.get("code") or "")
+                if not code or not code.isdigit():
+                    continue
+                try:
+                    sent = float(rec.get("ts") or 0)
+                except (TypeError, ValueError):
+                    sent = 0.0
+                if sent < since_ts:
+                    continue
+                if best is None or sent > best[1]:
+                    best = (code, sent)
+        except Exception:
+            pass
+        adb = _latest_digid_code_adb(since_ts)
+        if adb and (best is None or adb[1] > best[1]):
+            best = adb
+        return best
+
+    # --- UWV income-declaration state (the laptop writes, the phone reads) -----
+
+    def push_income_state(self, reported: list, last_ts: str):
+        """Publish the zero-income declaration bookkeeping to the `uwv_state`
+        collection (single doc `state`), so the phone can nudge when this
+        month's Inkomstenopgave is still unfiled. `reported` is a list of
+        'YYYY-MM' period keys; `last_ts` the UTC time of the last filing."""
+        self._commit(
+            [
+                {
+                    "update": {
+                        "name": self._doc_name("uwv_state", "state"),
+                        "fields": _enc_fields({"reported": ",".join(reported), "last_ts": last_ts}),
+                    }
+                }
+            ]
+        )
+
+
+_DIGID_CODE_RE = None
+
+
+def _latest_digid_code_adb(since_ts: float) -> tuple[str, float] | None:
+    """Read the newest DigiD SMS from a phone connected over adb (fallback when
+    the Firestore relay is throttled). Returns (code, sent_unix_ts) or None."""
+    import re
+    import subprocess
+
+    global _DIGID_CODE_RE
+    if _DIGID_CODE_RE is None:
+        _DIGID_CODE_RE = re.compile(r"\b\d{3}(?:-\d{3})+(?:-\d{1,2})?\b|\b\d{6,9}\b")
+    try:
+        out = subprocess.run(
+            [
+                "adb",
+                "shell",
+                "content query --uri content://sms "
+                "--projection address,body,date --sort 'date DESC'",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except Exception:
+        return None
+    if out.returncode != 0 or not out.stdout.strip():
+        return None
+    best: tuple[str, float] | None = None
+    for line in out.stdout.splitlines():
+        # Row: N address=DigiD, body=..., date=<epoch ms>
+        m_addr = re.search(r"address=([^,]+)", line)
+        m_body = re.search(r"body=(.*?), date=(\d+)", line)
+        m_date = re.search(r"date=(\d+)", line)
+        if not (m_addr and m_body and m_date):
+            continue
+        addr, body = m_addr.group(1), m_body.group(1)
+        if "digid" not in addr.lower() and "digid" not in body.lower():
+            continue
+        code_m = _DIGID_CODE_RE.search(body)
+        if not code_m:
+            continue
+        sent = int(m_date.group(1)) / 1000.0
+        if sent < since_ts:
+            continue
+        code = code_m.group(0).replace("-", "")
+        if best is None or sent > best[1]:
+            best = (code, sent)
+    return best
+
 
 # --- module-level singleton ----------------------------------------------------
 

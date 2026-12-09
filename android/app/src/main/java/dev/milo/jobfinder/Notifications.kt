@@ -25,6 +25,43 @@ object Notifications {
     const val CHANNEL_ID = "interviews"
     const val CHANNEL_ACTIONS = "applications"
     const val EXTRA_OPEN_REPLIES = "open_replies"
+    const val EXTRA_OPEN_BG = "open_bg_apply"
+    const val EXTRA_BG_KEY = "bg_apply_key"
+
+    /**
+     * A background cover letter finished (or failed): one notification on the
+     * applications channel. Tapping it opens the app on the finished letter
+     * (the extra carries the job's decisionKey; the app finds the entry in
+     * AppViewModel.bgApplies and shows it on the apply screen).
+     */
+    fun notifyGeneration(context: Context, key: String, title: String, label: String, note: String) {
+        if (!allowed(context)) return
+        channels(context)
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_BG, true)
+            putExtra(EXTRA_BG_KEY, key)
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            label.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ACTIONS)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("$title — $label")
+            .setContentText(note)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(label.hashCode(), notification)
+        } catch (e: SecurityException) {
+            /* permission not granted — the app still shows the result */
+        }
+    }
 
     private fun channels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

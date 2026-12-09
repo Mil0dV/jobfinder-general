@@ -50,7 +50,7 @@ fun ApplyScreen(
         TermText(vm.applyHeader.ifBlank { "Apply" }, bold = true, fontSize = 15.sp)
         if (vm.applyJob?.isPearl == true) {
             TermText(
-                "🦪 pearl supermatch — cover letter comes as a drunk draft",
+                "🦪 pearl supermatch — want a drunk draft to rewrite by hand? cover letter → drunk draft",
                 color = Term.magenta, fontSize = 11.sp,
             )
         }
@@ -98,6 +98,12 @@ fun ApplyScreen(
                 WordButton("write it", color = Term.green) {
                     showContextField = false
                     vm.generateCoverLetter(extraContext)
+                }
+                if (vm.applyJob?.isPearl == true) {
+                    WordButton("drunk draft", color = Term.magenta) {
+                        showContextField = false
+                        vm.generateCoverLetter(extraContext, drunk = true)
+                    }
                 }
             }
         }

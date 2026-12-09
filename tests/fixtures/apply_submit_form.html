@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!-- An application form whose verdict the engine has to read off the page. Submit is
+     intercepted and rendered locally — no network, no real application — so the same
+     code path (find the button → click → read the confirmation) is exercised for the
+     three outcomes that matter: confirmed, closed posting, and the dangerous middle
+     case where the page only thanks you for your interest.
+     `#closed` renders the closed-posting wording, `#interest` the boilerplate that
+     must NOT be read as a confirmation, `#captcha` a human check raised by submit. Fixture for tests/test_apply_engine.py. -->
+<html lang="en">
+  <head><title>Apply — Acme</title></head>
+  <body>
+    <h1>Senior Engineer</h1>
+    <form id="application" method="post" action="/apply">
+      <label>Full name <input name="name" type="text" required /></label>
+      <label>Email <input name="email" type="email" required /></label>
+      <!-- a wizard-style decoy: clicking it would be a bug, and it proves the submit
+           matcher does not take every visible button -->
+      <button type="button" id="decoy-next">Next</button>
+      <button type="submit" class="btn">Submit application</button>
+    </form>
+    <div id="result"></div>
+
+    <script>
+      document.getElementById("decoy-next").addEventListener("click", function () {
+        window.__decoyClicked = true;
+      });
+      document.getElementById("application").addEventListener("submit", function (e) {
+        e.preventDefault();
+        var hash = (location.hash || "").toLowerCase();
+        if (hash === "#captcha") {
+          // Workable, Dec 2026: the human check appears only once submit is pressed,
+          // and the button sits on "Submitting…" until someone ticks it.
+          var box = document.createElement("div");
+          box.className = "cf-turnstile";
+          box.style.cssText = "width:300px;height:65px;border:1px solid #ccc";
+          box.innerText = "Verify you are human";
+          document.getElementById("application").appendChild(box);
+          document.querySelector("#application .btn").innerText = "Submitting…";
+          return;
+        }
+        var text =
+          hash === "#closed"
+            ? "Sorry.\nThis job is no longer available."
+            : hash === "#interest"
+              ? "Thanks for reaching out!\nThank you for your interest in Acme.\nYour application is being reviewed."
+              : "Thank you for applying!\nYour application has been submitted.\nWe'll be in touch.";
+        document.getElementById("result").innerText = text;
+        document.getElementById("application").style.display = "none";
+      });
+    </script>
+  </body>
+</html>

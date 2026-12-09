@@ -37,12 +37,16 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* either way */ }
+    private val smsPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* either way */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         askForNotifications()
+        askForSms()
         handleShareIntent(intent)
         handleReplyIntent(intent)
+        handleBgApplyIntent(intent)
         setContent {
             Surface(
                 modifier = Modifier
@@ -82,6 +86,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         handleShareIntent(intent)
         handleReplyIntent(intent)
+        handleBgApplyIntent(intent)
     }
 
     override fun onResume() {
@@ -98,12 +103,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Tapping a "cover letter ready" notification opens the app on that letter. */
+    private fun handleBgApplyIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(Notifications.EXTRA_OPEN_BG, false) == true) {
+            vm.openBgApplyByKey(intent.getStringExtra(Notifications.EXTRA_BG_KEY))
+        }
+    }
+
     private fun askForNotifications() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
         ) return
         notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    /**
+     * DigiD 2FA relay: RECEIVE_SMS covers the SMS_RECEIVED broadcast (delivered
+     * only to the default SMS app on most ROMs); READ_SMS covers reading
+     * content://sms, the path that actually works for a non-default app.
+     */
+    private fun askForSms() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            smsPermission.launch(Manifest.permission.RECEIVE_SMS)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            smsPermission.launch(Manifest.permission.READ_SMS)
+        }
     }
 
     private fun handleShareIntent(intent: Intent?) {

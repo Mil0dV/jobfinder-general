@@ -30,7 +30,8 @@ def _require_playwright():
     except ImportError:
         sys.exit(
             "Playwright is not installed. Run:\n"
-            "  uv sync --extra wttj && uv run playwright install chromium"
+            "  uv sync --extra wttj --extra dev && uv run playwright install chromium\n"
+            "  (uv sync prunes extras you don't list — include the ones you need)"
         )
     return sync_playwright
 

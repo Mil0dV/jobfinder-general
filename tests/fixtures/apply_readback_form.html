@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<!-- A form that refuses some of the values we would put in it, to test that the engine
+     checks the page before pressing submit: the geocoded `location` is required and
+     wipes any query it does not know (as jobs.lever.co does), `address` behaves the same
+     but is optional, `work_permit` is a required radio group whose offered options are
+     fixed, and `cv` is a required upload. Fixture for tests/test_apply_engine.py. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Apply — Board that refuses values</title>
+    <style>
+      .dropdown-container { display: none; }
+      .dropdown-container.open { display: block; }
+    </style>
+  </head>
+  <body>
+    <form action="/apply" method="post">
+      <label class="application-form-field">
+        <div class="application-label">Current location <span class="required">✱</span></div>
+        <div class="application-field">
+          <input class="location-input" name="location" type="text" required maxlength="100" />
+          <input type="hidden" name="selectedLocation" value="" />
+          <div class="dropdown-container"><div class="dropdown-results"></div></div>
+        </div>
+      </label>
+
+      <label class="application-form-field">
+        <div class="application-label">Mailing address</div>
+        <div class="application-field">
+          <input class="location-input" name="address" type="text" maxlength="100" />
+          <div class="dropdown-container"><div class="dropdown-results"></div></div>
+        </div>
+      </label>
+
+      <label>Full name <input name="name" type="text" required /></label>
+
+      <fieldset>
+        <legend>Work authorization *</legend>
+        <label><input type="radio" name="work_permit" value="eu" /> I hold an EU passport</label>
+        <label><input type="radio" name="work_permit" value="sponsor" /> I need sponsorship</label>
+      </fieldset>
+
+      <p><label>Curriculum vitae <input name="cv" type="file" accept="application/pdf" required /></label></p>
+
+      <button type="submit">Submit application</button>
+    </form>
+
+    <script>
+      var KNOWN = ["Zürich, CHE", "Zurich, CA, USA", "Amsterdam, NLD", "Berlin, DEU"];
+
+      // Both text boxes behave like Lever's location widget: a value that was not
+      // picked from the rendered list is erased on blur.
+      function wire(name) {
+        var input = document.querySelector('input[name="' + name + '"]');
+        var panel = input.closest(".application-field").querySelector(".dropdown-container");
+        var results = panel.querySelector(".dropdown-results");
+        var picked = null;
+        var timer = null;
+        function close() { panel.classList.remove("open"); }
+        function render(query) {
+          var hits = KNOWN.filter(function (n) {
+            return n.toLowerCase().indexOf(query.toLowerCase()) === 0;
+          });
+          results.innerHTML = "";
+          panel.classList.add("open");
+          hits.forEach(function (n) {
+            var li = document.createElement("div");
+            li.className = "dropdown-result";
+            li.textContent = n;
+            li.addEventListener("mousedown", function (e) {
+              e.preventDefault();
+              picked = n;
+              input.value = n;
+              close();
+            });
+            results.appendChild(li);
+          });
+        }
+        input.addEventListener("input", function () {
+          picked = null;
+          var q = input.value.trim();
+          clearTimeout(timer);
+          if (!q) { close(); return; }
+          timer = setTimeout(function () { render(q); }, 150);
+        });
+        input.addEventListener("blur", function () {
+          setTimeout(function () { if (!picked) input.value = ""; close(); }, 60);
+        });
+      }
+      wire("location");
+      wire("address");
+    </script>
+  </body>
+</html>

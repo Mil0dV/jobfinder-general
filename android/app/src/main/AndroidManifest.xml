@@ -4,6 +4,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Interview-invite notifications from the background inbox scan (API 33+). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- DigiD 2FA relay: read DigiD SMS codes and forward them to the laptop via
+         Firestore so the UWV login flow can type them itself. RECEIVE_SMS covers
+         the SMS_RECEIVED broadcast (delivered only to the default SMS app on most
+         ROMs); READ_SMS covers reading content://sms, which is the path that
+         actually works for a non-default app (see DigidSmsPoller). -->
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
 
     <application
         android:label="JobFinder"
@@ -26,5 +33,18 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- DigiD 2FA relay: watch for incoming DigiD SMS and forward the code
+             to the laptop. exported=true so the system SMS broadcast (and the
+             adb test hook) reach it; the receiver itself only acts on
+             SMS_RECEIVED and a dev test action, and the Firestore write is
+             locked to Milo's uid by the security rules. -->
+        <receiver
+            android:name=".data.DigidSmsReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

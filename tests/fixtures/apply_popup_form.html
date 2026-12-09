@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- A board whose Apply control is `target="_blank"` (job-room.ch, live Dec 2026): the
+     click succeeds, the form appears in a *new tab*, and a run that keeps reading the
+     old page reports "no fillable form". The 0×0 duplicate comes first in the DOM and
+     points at a different page, so a click that ignores visibility is caught by the URL. -->
+<meta charset="utf-8">
+<h1>Founding Engineer</h1>
+<p>We are hiring.</p>
+<a id="decoy" href="apply_lever_form.html" target="_blank"
+   style="width:0;height:0;display:inline-block">Apply now</a>
+<a id="real" href="apply_plain_form.html" target="_blank">Apply now</a>

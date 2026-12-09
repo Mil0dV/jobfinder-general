@@ -93,7 +93,6 @@ fun DeckScreen(
             vm = vm,
             modifier = Modifier.weight(1f),
             onOpenUrl = onOpenUrl,
-            onApply = onApply,
         )
 
         // Bottom controls: underlined words, TUI style.
@@ -126,6 +125,33 @@ fun DeckScreen(
                 WordButton("finish", color = Term.dim) { onFinish() }
             }
         }
+
+        // Background cover letters still generating (kicked off from an apply
+        // that was left mid-stream): live status, tap to resume reading.
+        val runningBgs = vm.bgApplies.filter { it.running }
+        if (runningBgs.isNotEmpty()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                for (bg in runningBgs) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        TermText(
+                            "⏳ ${bg.label} — ", color = Term.cyan, fontSize = 11.sp,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        WordButton("stop", color = Term.red) { vm.stopBgApply(bg) }
+                        WordButton("read", color = Term.dim) { vm.openBgApply(bg) }
+                    }
+                    if (bg.output.isNotBlank()) {
+                        TermText(
+                            bg.output.takeLast(160), color = Term.dim, fontSize = 10.sp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -135,7 +161,6 @@ private fun SwipeableCard(
     vm: AppViewModel,
     modifier: Modifier = Modifier,
     onOpenUrl: (String) -> Unit,
-    onApply: (Job) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val offsetX = remember(job) { Animatable(0f) }

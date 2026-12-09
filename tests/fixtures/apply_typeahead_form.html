@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<!-- A board-mediated "location" box, modelled on jobs.lever.co's
+     retrieveLocations.js as observed live in Nov 2026: the visible input is a search
+     field, the value the board accepts is the option it renders, a value set via the
+     property is cleared on blur, and a query the geocoder does not know renders
+     "No location found" instead of options. Fixture for tests/test_apply_engine.py. -->
+<html lang="en">
+  <head>
+    <title>Typeahead form</title>
+    <style>
+      .dropdown-container { display: none; }
+      .dropdown-container.open { display: block; }
+      .dropdown-no-results { display: none; }
+    </style>
+  </head>
+  <body>
+    <form>
+      <label class="application-form-field">
+        <div class="application-label">Current location </div>
+        <div class="application-field">
+          <input class="location-input" name="location" type="text" maxlength="100" />
+          <input id="selected-location" type="hidden" name="selectedLocation" value="" />
+          <div class="dropdown-container">
+            <div class="dropdown-results"></div>
+            <div class="dropdown-no-results">No location found. Try entering a different location</div>
+          </div>
+        </div>
+      </label>
+
+      <label>
+        Phone
+        <!-- a plain field the board reformats but never clears -->
+        <input name="phone" type="text" />
+      </label>
+
+      <button type="submit">Apply now</button>
+    </form>
+
+    <script>
+      var KNOWN = ["Zürich, CHE", "Zurich, CA, USA", "Amsterdam, NLD", "Berlin, DEU"];
+      var input = document.querySelector('input[name="location"]');
+      var hidden = document.querySelector('input[name="selectedLocation"]');
+      var panel = document.querySelector(".dropdown-container");
+      var results = document.querySelector(".dropdown-results");
+      var none = document.querySelector(".dropdown-no-results");
+      var picked = null;
+      var timer = null;
+
+      function close() {
+        panel.classList.remove("open");
+      }
+      function render(query) {
+        var hits = KNOWN.filter(function (name) {
+          return name.toLowerCase().indexOf(query.toLowerCase()) === 0;
+        });
+        results.innerHTML = "";
+        none.style.display = hits.length ? "none" : "block";
+        panel.classList.add("open");
+        hits.forEach(function (name) {
+          var li = document.createElement("div");
+          li.className = "dropdown-result";
+          li.textContent = name;
+          li.addEventListener("mousedown", function (e) {
+            e.preventDefault();
+            picked = name;
+            input.value = name;
+            hidden.value = JSON.stringify({ name: name, id: "x" });
+            close();
+          });
+          results.appendChild(li);
+        });
+      }
+      // The board's own script wipes an unaccepted value on blur — this is the whole
+      // reason a plain fill() is not enough.
+      input.addEventListener("input", function () {
+        picked = null;
+        hidden.value = "";
+        var query = input.value.trim();
+        clearTimeout(timer);
+        if (!query) { close(); return; }
+        timer = setTimeout(function () { render(query); }, 150);
+      });
+      input.addEventListener("blur", function () {
+        setTimeout(function () {
+          if (!picked) { input.value = ""; hidden.value = ""; }
+          close();
+        }, 60);
+      });
+      // The phone box is reformatted by the page but accepted as typed.
+      var phone = document.querySelector('input[name="phone"]');
+      phone.addEventListener("blur", function () {
+        phone.value = phone.value.replace(/(\d{4})(\d)/g, "$1 $2");
+      });
+    </script>
+  </body>
+</html>

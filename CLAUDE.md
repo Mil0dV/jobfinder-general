@@ -39,9 +39,12 @@ uv run python cli.py -a https://example.com/job                   # Both from UR
 # /cl @overstory              — fuzzy-pick a saved job by title/company
 # /cl https://example.com/job — from a URL
 # /resume 5  ·  /apply 5  ·  /salary 5   — tailor resume / CL+resume / salary estimate
-# /drunk 5                    — force the drunk-draft cover letter (pearls get it by default)
-# /sober 5                    — force the regular cover letter, even for a pearl
+# /drunk 5                    — drunk-draft cover letter (proposed for pearls, never automatic)
+# /sober 5                    — the regular cover letter (alias of /cl; letters are sober by default)
 # /applied 5                  — mark a job as applied (stored + synced); next queued job, else exit
+# /autoapply 5 (/autosend 5) — plan the application on the employer's site, review +
+#                               correct it, send (autosend: no review where trusted)
+# /uwv                        — report your applications to UWV (DigiD); see "UWV Reporting"
 # /answer 5: Why this company? — answer application question for job #5
 # /aq: Tell me about yourself — answer question without job context (one paragraph)
 # /liked  ·  /next (/n)       — queue liked-but-not-applied jobs from earlier swipes; step through
@@ -75,10 +78,12 @@ src/jobfinder/
 ├── llm/         client (Anthropic/OpenRouter/marvin)
 ├── sources/     base (location policy, title filter, _make_job) · arbeitnow · remoteok · adzuna ·
 │                ats (greenhouse+lever) · climatetechlist · climatebase · jobsincarbon · remoteimpact ·
-│                climatejobs · cdrjobs · wttj (login + search_wttj) · connections (LinkedIn network)
+│                climatejobs · cdrjobs · wttj (login + search_wttj) · connections (LinkedIn network) ·
+│                uwv (DigiD login + UWV reporting — not a search source)
 ├── pipeline/    search (search_jobs, ALL_SOURCES, dedup) · verify · validate · jev · store (save_jobs/save_csv) · runs
 ├── agent/       loop (ClaudeAgent, root_agent) · tools (get_company_info)
 ├── documents/   cover_letter · resume_tailor · resume_data · doc_text
+├── apply/       identity · resolve · providers · browser · form · mapping · engine · batch
 ├── sync/        firestore
 ├── ui/          tui
 └── migrations/  one-off scripts: `uv run python -m jobfinder.migrations.<name>`
@@ -88,7 +93,7 @@ Two entry points:
 
 - **`cli.py`** — argparse CLI that parses job titles (comma-separated), location, job-type, experience level, `--profile`, `--interactive`, and `--cover-letter`/`--cl` flags. `--profile` runs `run_profile_search()` (deterministic, no agent loop); free-text titles go through the agent from `agent.py`. Cover letter commands come from `src/jobfinder/documents/cover_letter.py`.
 - **`agent/loop.py`** — the custom agentic loop and agent initialization. The scrapers live in `sources/`, search/validation/persistence in `pipeline/` (see the layout above and "Tool Functions" below).
-- **`src/jobfinder/ui/tui.py`** — Full-screen terminal UI (`cli.py --tui`), hand-rolled ANSI/termios (no extra deps). Splash screen (ASCII witch with notepad, skipped on terminals under 72×25) → menu → search (profile or role, location picker with history in `.jobfinder_tui.json`) → animated progress (driven by `search_jobs`'s `_progress` callback; library prints are swallowed via a devnull stdout swap while `Term` owns the screen) → tinder-style card deck (`→` like / `←` pass / `u` undo within 5s / `d` description / `c` company info / `o` open browser / `a` apply now; pearls sort first and carry a magenta 🦪 banner; network jobs carry a cyan 🤝 "via <contact>" line). Cards show as much of the role description as fits the screen (prefetched for the next few cards; fetched text is cached on disk in `job_descriptions.json` via `cover_letter.fetch_job_description`, shared with the shell's `/cl`/`/apply`). `a` suspends the TUI (`Term.suspend()`) and drops into the interactive shell with that job active (`_run_interactive(initial_job=...)`); exiting the shell returns to the same card — unless the shell decided it (`/applied`), then the deck moves on to the next one. Decisions persist per normalized URL in `job_decisions.json`; undecided saved jobs can be reviewed from the menu (liveness is checked during search, so the deck opens instantly; climate-gate rejects — `climate_score` < 2, see `_is_general` — are excluded), the menu's "General roles (non-climate, saved)" deck shows exactly those rejects without searching (every normal `search_jobs` run returns them as `general_jobs`, and `run_profile_search` / the TUI search save them to `jobs.csv`; the menu is empty until a profile search has run), and the menu's "Apply to liked jobs" (`liked_from_csv`) re-queues liked-but-not-applied jobs from earlier sessions. Liked jobs are returned to `cli.py`, which enters the interactive shell with them queued (`/next` steps through).
+- **`src/jobfinder/ui/tui.py`** — Full-screen terminal UI (`cli.py --tui`), hand-rolled ANSI/termios (no extra deps). Splash screen (ASCII witch with notepad, skipped on terminals under 72×25) → menu → search (profile or role, location picker with history in `.jobfinder_tui.json`) → animated progress (driven by `search_jobs`'s `_progress` callback; library prints are swallowed via a devnull stdout swap while `Term` owns the screen) → tinder-style card deck (`→` like / `←` pass / `u` undo within 5s / `d` description / `c` company info / `o` open browser / `a` apply; pearls sort first and carry a magenta 🦪 banner; network jobs carry a cyan 🤝 "via <contact>" line). Cards show as much of the role description as fits the screen (prefetched for the next few cards; fetched text is cached on disk in `job_descriptions.json` via `cover_letter.fetch_job_description`, shared with the shell's `/cl`/`/apply`). `a` is **apply**: `cli._apply_card` streams the cover letter live (the interesting part — draft, tell-check rewrite, the rig's reasoning) in this process while the tailored resume runs as a **background subprocess** (`_kick_bg_resume`: `python -m jobfinder.documents.resume_tailor --desc <tempfile>`, a subprocess not a thread because the TUI's devnull stdout swap would swallow or garble a thread's prints; its captured output prints its last lines when the worker finishes, tracked in the deck's `_BG_CTX.bgs` so the shell reports it), deduped per job so re-pressing `a` only re-streams the letter. The posting URL opens in the browser first, so the JD and the employer's application process are readable while it generates. Running background resumes show as a ⏳ line under the card footer (`bg_status`). The interactive shell (`A`, or after the deck) reports finished background resumes at its prompt (`_bg_notice`/`_bg_report`); `/applied` marks the job done. `A` suspends the TUI (`Term.suspend()`) into the interactive shell with that job active (`_run_interactive(initial_job=...)`); exiting the shell returns to the same card — unless the shell decided it (`/applied`), then the deck moves on to the next one. Decisions persist per normalized URL in `job_decisions.json`; undecided saved jobs can be reviewed from the menu (liveness is checked during search, so the deck opens instantly; climate-gate rejects — `climate_score` < 2, see `_is_general` — are excluded), the menu's "General roles (non-climate, saved)" deck shows exactly those rejects without searching (every normal `search_jobs` run returns them as `general_jobs`, and `run_profile_search` / the TUI search save them to `jobs.csv`; the menu is empty until a profile search has run), and the menu's "Apply to liked jobs" (`liked_from_csv`) re-queues liked-but-not-applied jobs from earlier sessions. Liked jobs are returned to `cli.py`, which enters the interactive shell with them queued (`/next` steps through).
 - **Startup liveness scan** (`pipeline/liveness.py`, `ui.tui.drop_offline_saved`; Android `data/Liveness.kt`) — after the startup sync, a background thread re-checks saved jobs that are undecided (general roles included) or liked-not-applied with `verify_jobs_online(check_all=True)`. Offline ones get a synced `"no"` decision with `reason: "offline"` (never over `applied`). Last-check times live in gitignored `job_liveness.json`; jobs checked within 3 days are skipped. The TUI menu picks results up via `refresh_decisions`.
 - **`src/jobfinder/sources/connections.py`** — LinkedIn network search (see "LinkedIn Network Search" below).
   Turns a `Connections.csv` export into a job source: parse → group by company →
@@ -96,7 +101,7 @@ Two entry points:
   return matching openings tagged with the person you know there.
 - **`src/jobfinder/config/profile.py`** — Loader for the candidate's target-role profile. Reads `profile.json` (gitignored; written by `cli.py --setup`, overridable via `JOBFINDER_PROFILE` env var) with hardcoded `_DEFAULT_*` fallbacks so a config-less checkout behaves exactly as before. Exports: `TARGET_ROLES` (human-readable, fed to LLM validation), `ROLE_PATTERNS` (regex families for local title filtering; invalid config regexes are skipped with a warning), `EXCLUDE_PATTERNS` (interns, volunteers, recruiting spam), `PROFILE_QUERY_SEEDS` (short queries for sources with server-side search), `FIT_RUBRIC` (anchors for the validator's 0–5 fit scale), location machinery (`COUNTRY_TERMS`, `ADZUNA_COUNTRIES`/`ADZUNA_DEFAULT`, `CLIMATEBASE_COUNTRIES`, `TIMEZONE`, `SALARY_REGION_HINT`) and the "my locations" policy (`HOME_COUNTRIES`, from `locations.home_countries`: per country a `mode` of `any` / `hybrid_or_remote` / `remote_only`, optional `hybrid_cities` that unlock hybrid in a remote-only country, optional `extra_terms`; `agent._preferred_location_verdict`, the Adzuna/Climatebase/climate.jobs country fan-outs and the Jev region string all derive from it — remote-only countries are in the net via Climatebase and the full feeds but not fanned out per country; built-in default = Switzerland any, Germany remote-only + Freiburg hybrid, Netherlands hybrid/remote), pearl thresholds, and `DRUNK_MODE_ENABLED` (config default false; fallback true). Edit `profile.json` — or re-run `--setup` — to change what a "fit" job is; a config edit needs a restart (loaded at import).
 - **`src/jobfinder/config/setup_wizard.py`** — First-run setup (`cli.py --setup`, auto-offered when neither `profile.json` nor a resume exists): checks/collects `ANTHROPIC_API_KEY`, imports a resume via `resume_data.import_resume()`, asks target roles/seniority/countries/remote/drunk-mode, then a JSON-schema-constrained Claude call generates the full `profile.json` (roles, regexes incl. local-language variants, seeds, fit rubric, location maps and `home_countries` rules — Adzuna codes restricted to Adzuna's real country list; map fields are generated as entry arrays because constrained output forbids schema-valued `additionalProperties`, converted by `_entries_to_maps`). Generated regexes are compile-checked and matched against the user's stated roles; the user can accept / regenerate with feedback / quit. Optionally generates a personal `Cover-letter styleguide.md` from 1–2 sample letters.
-- **`src/jobfinder/documents/cover_letter.py`** — Cover letter and application question generation using Claude (Anthropic API). Two-pass generation: a draft (streamed dimmed), then a self-critique pass (`_REVISE_INSTRUCTION`) that rereads the draft for AI tells (uniform rhythm, symmetric constructions, banned phrases) and streams the rewrite; the system prompt (style guide + resume) is cache-marked so pass 2 reuses it, and a failed revision falls back to the draft. Pearl supermatches instead get a "drunk draft" (`drunk=True`): a standalone visibly-drunk system prompt (`_drunk_system_prompt` — self-interruptions, tangents, loosening grammar, with sober→drunk few-shot pairs and a banned list of performed-casualness tells like "Honestly..."), followed by a "morning-after" pass (`_DRUNK_TELLCHECK_INSTRUCTION`) that strips AI tells without sobering the letter up and annotates each rewritten line with two inline `[or: … / …]` alternatives to hand-pick from; the automatic pearl→drunk trigger is gated on `candidate_profile.DRUNK_MODE_ENABLED`, while the shell's `/drunk` forces that mode for any job and `/sober` forces the regular cover letter even for a pearl. Without a personal `Cover-letter styleguide.md`, the tracked neutral `styleguide_default.md` is used. Supports job selection from CSV, URL-based job descriptions, and interactive commands (`cl`, `answer`/`aq`, `list jobs`).
+- **`src/jobfinder/documents/cover_letter.py`** — Cover letter and application question generation using Claude (Anthropic API). Two-pass generation: a draft (streamed dimmed), then a self-critique pass (`_REVISE_INSTRUCTION`) that rereads the draft for AI tells (uniform rhythm, symmetric constructions, banned phrases) and streams the rewrite; the system prompt (style guide + resume) is cache-marked so pass 2 reuses it, and a failed revision falls back to the draft. On request (`/drunk`) a letter is instead a "drunk draft" (`drunk=True`): a standalone visibly-drunk system prompt (`_drunk_system_prompt` — self-interruptions, tangents, loosening grammar, with sober→drunk few-shot pairs and a banned list of performed-casualness tells like "Honestly..."), followed by a "morning-after" pass (`_DRUNK_TELLCHECK_INSTRUCTION`) that strips AI tells without sobering the letter up and annotates each rewritten line with two inline `[or: … / …]` alternatives to hand-pick from; it is **never chosen automatically** — the TUI's `a`, `/cl`, `/apply`, auto-apply and the Android background letter are always sober, so nothing that gets sent can be a drunk draft. For a pearl, the sober letter ends with a proposal to run `/drunk` (gated on `candidate_profile.DRUNK_MODE_ENABLED`); the Android apply screen shows a "drunk draft" button for pearls. `/sober` remains as an alias for the regular letter. Without a personal `Cover-letter styleguide.md`, the tracked neutral `styleguide_default.md` is used. Supports job selection from CSV, URL-based job descriptions, and interactive commands (`cl`, `answer`/`aq`, `list jobs`).
 - **`src/jobfinder/documents/resume_tailor.py`** — Resume tailoring using Claude. Makes minimal, natural edits to match a role description. Builds a styled docx matching the original Resume.pdf layout, converts to PDF via LibreOffice. Interactive command: `resume <job#>` or `resume <url>`.
 - **`src/jobfinder/documents/resume_data.py`** — Resume loading: the first existing `Resume_base.<docx|pdf|txt>` (or `resume.txt`) is the source of truth, parsed by Claude into `resume.json` and regenerated on content-hash change; a hand-written `resume.json` works without any source file. `import_resume(path)` (used by the wizard) copies an arbitrary docx/pdf/txt into the project root as `Resume_base.<ext>` and parses it. PDF text extraction via `pypdf`.
 
@@ -153,7 +158,287 @@ an `"applied"` decision to `job_decisions.json` (the TUI swipe store, synced
 across devices); entered from a TUI card (`ctx.from_tui`) it exits the shell
 back to the deck (which then advances past it), with a liked-jobs queue running
 it advances to the next queued job, and otherwise it exits the app. Ctrl+C cancels a
-running generation back to the prompt; Ctrl+C at an empty prompt exits.
+running generation back to the prompt; Ctrl+C at an empty prompt exits. Background
+resumes kicked off by `a` on a TUI card (`cli._kick_bg_resume`, tracked in `ctx.bgs`)
+are announced at the shell prompt — a ⏳ line while they run, `✓ ... ready` when a
+generation finishes — so documents produced while you swiped are never silently lost.
+
+### Auto-Apply (`src/jobfinder/apply/`)
+
+Fills **and submits** the application on the employer's own site, through a review
+step that the system grows out of board by board. Playwright is the `apply` extra
+(`uv sync --extra apply && uv run playwright install chromium`).
+
+    uv run python cli.py --auto-apply 5               # plan → review → send (default)
+    uv run python cli.py --auto-apply 5 --dry-run     # plan + log only, nothing typed
+    uv run python cli.py --auto-apply 5 --auto-send   # no review where the board is trusted
+    uv run python cli.py --auto-apply                 # the saved general-role queue
+    jobfinder> /autoapply 5   ·   /autosend 5          # shell; /autoapply queue [N]
+    TUI: card key `f` (review → send) · menu "Auto-apply best general roles"
+
+**Default is review** (`engine.apply_job(mode="review")`, `review.py`): documents, the
+real form in a *visible* browser, the full plan, then a prompt — `s` send, `n` don't
+(documents kept), `N` correct field N (choices by number, text pre-typed for editing,
+multi-line in `$EDITOR`), `x N` blank it, `v N` show it all; sending is refused while a
+required field is empty. Every row says where its value came from: `rule`,
+`remembered`, `you`, or `model` with its confidence. A correction can be **remembered**
+(`identity.remember_answer` → `custom_answers`, keyed by the exact question —
+`mapping._remembered_answer` then answers it first, ahead of every inferred rule; off by
+default, since "please specify → Adzuna job board" is one job's fact). Every review is
+appended to gitignored `apply_corrections.jsonl` (planned value, source, correction) —
+the evidence for fixing rules and judging the model. **Trust is per board**: a review
+sent without corrections is clean; once the last `AUTO_SEND_MIN_CLEAN` (5, env) reviews
+on a board were clean, `mode="auto"` (`--auto-send`, `/autosend`; `--submit` is an
+alias) sends there unreviewed — unless a required field is open or a model answer has
+confidence 0 (`review.auto_send_blockers`). Otherwise it reviews when someone is at the
+keyboard, or stops as `needs_review` (`--dry-run`'s `planned`, `needs_review`,
+`declined` are the not-sent statuses). Auto-sent runs never add trust. Only a page the
+engine can read a confirmation off becomes `applied`.
+
+- **`identity.py`** — the dossier. `apply_identity.json` (gitignored;
+  `apply_identity.example.json` is the tracked template, `python -m jobfinder.apply.identity`
+  writes it interactively, pre-filled from `resume.json`): `identity` (name/email/phone/
+  location/links/nationality), `consent` (which boxes may be ticked — privacy yes,
+  marketing/account-creation/data-sharing no by default), `answers` (recurring screening
+  questions, matched as case-insensitive substrings), `custom_answers` (verbatim
+  question→answer), `demographics` (only ever for optional fields), `documents`
+  (explicit file paths). Missing `first_name`/`last_name`/`email` stops the run
+  (`needs_setup`); a blank never becomes a guess.
+- **`browser.py`** — one shared Chromium in the persistent profile
+  `.jobfinder_apply_profile/` (like WTTJ/UWV) with the anti-detection args + a real
+  Chrome UA, because Adzuna's click-through and most employer boards answer a stock
+  fingerprint with an AWS-WAF/Cloudflare challenge. `follow_outbound()` rides a
+  JS-only redirect chain out of the aggregator's hosts (3–8 s, poking the challenge);
+  `detect_gate()` names what is standing in the way (`captcha`/`cloudflare`/`login`/
+  `blocked`) so the run refuses instead of flailing. **A captcha only counts when the
+  widget has real pixels** — Lever/SmartRecruiters run *invisible* hCaptcha (a
+  zero-height div + a hidden `h-captcha-response` input) that scores us silently, and
+  gating on its presence would refuse every job on those boards
+  (`_visible_captcha`, `_CAPTCHA_MIN_HEIGHT`). `capture=True` appends the board's API
+  calls to `.jobfinder_apply_capture.jsonl` — URLs, bodies and response **shapes**
+  only (`_shape`), never the candidate's answers — the same re-discovery trick as WTTJ.
+- **`resolve.py`** — saved URL → the page holding the form. Adzuna (by far the biggest
+  supplier of general roles) stores its own `/details/<id>` page, whose Apply button is
+  a `/land/ad/<id>?aztt=…` click-through that only a browser can leave; the resolver
+  clicks it and lands on e.g. `jobs.lever.co/<company>/<id>/apply`. Some Adzuna postings
+  are **Easy Apply** instead: the button is `/details/<id>/apply` and lands on
+  `/authenticate/register`, Adzuna's own form behind an Adzuna account (`_ADZUNA_WALL_RE`;
+  `follow_outbound(stop_re=…)` returns at once instead of polling 45 s). For those, and
+  for a click-through that never leaves Adzuna, `employer_posting()` looks the role up on
+  the employer's own ATS board via `connections.board_postings` (the LinkedIn-network
+  board finder) and applies there. The title must match **exactly** once normalized
+  (case, punctuation, gender tags): employers post sibling roles a letter apart (Deep
+  Science Ventures lists "Co-Founder/CTO" and "Co-Founder/CSO" for one venture, Dec 2026).
+  Cookie banners are declined (`browser.dismiss_cookies`; never accepted, and the text
+  fallback only fires inside a banner that mentions cookies, so an application's own
+  data-processing consent is never refused) before the form is revealed. When the posting
+  came from the employer's board, documents and answers are written from *that* posting's
+  text and location (`engine._employer_view`; the saved record is untouched) — Adzuna
+  listed DSV's Berlin role as "Schweiz" and the first letter promised a move to
+  Switzerland. Arbeitnow hosts the
+  posting itself and links only the company homepage, so it is reported **`unsupported`**
+  — inventing a careers URL would file against the wrong employer. Queue policy is
+  `is_supported_source` (known ATS board or known aggregator — never browse a
+  hundred pages to find out there is no form); a job the candidate named explicitly
+  goes through the lenient `reachable_url` + the generic path, which treats any other
+  host as the employer's own posting page.
+- **`providers.py`** — the ATS table: host→name for Greenhouse, Lever (both
+  `jobs.lever.co/x/y` and `<company>.lever.co/y`), Ashby, Personio, Recruitee,
+  SmartRecruiters, Workable, Jobvite, Teamtailor, Breezy, BambooHR, Workday, iCIMS,
+  SuccessFactors, HiBob (`<company>.careers.hibob.com`); plus where the form actually
+  lives (`<posting>/apply` for Lever and HiBob, `<posting>/apply/` for Workable, whose
+  posting page hides the form behind a tab under a cookie modal,
+  **`<posting>/application`** for Ashby,
+  `ApplyJob.aspx` for Jobvite — idempotent, and stale `utm_/gh_src/lever-` params come
+  off because boards 404 a form on them) and the selector that reveals it. Ashby's path
+  is a fact, not a guess: `/__apply__` answers 404, and deriving it once had a *live*
+  posting recorded as deleted, which is why the engine refuses to believe a 404 on a URL
+  it constructed itself.
+- **`form.py`** — the field contract, in two layers. `JS_EXTRACT` (self-contained ES5,
+  runs once per frame, follows shadow roots one level deep) reads the DOM the way a
+  person does: accessible name from `label[for]`/wrapping label/`aria-labelledby`/
+  placeholder/nearby text/humanized name, hints, fieldset groups, radio groups
+  collapsed into one field with per-option selectors (question from the group's
+  `aria-labelledby`/`aria-label` before its `<legend>`; text via `textOf`, which skips SVG/
+  script content — Workable's radios have no legend and an SVG `<desc>` per option), `div[role=combobox]` options,
+  `contenteditable` boxes, dropzones whose real `<input>` is `display:none` **or**
+  opacity-0 (Lever), captcha widgets that carry no input at all. `normalize_field`
+  then gives every descriptor the same flat key set (ordered by `FIELD_KEYS`) and
+  does the pure work: type aliases, option coercion, placeholder folding, selector
+  fallbacks, captcha detection. Both layers must agree on the conventions — the
+  required mark (`*`, fullwidth `＊`, and the U+2731 `✱` Lever prints in
+  `<span class="required">`, optionally before a colon; a bare colon is *not* a mark)
+  and label cleaning (`Full name✱` → label `Full name`, `raw_label` keeps the mark) —
+  otherwise the same field is required on the page and optional in a descriptor.
+  A wrapping `<label>` contributes only nodes *outside* the control's own container
+  (`captionOf`), so Lever's live "No location found. Try entering a different
+  location" never becomes the question. Tested against real Chromium rendering the
+  fixtures in `tests/fixtures/apply_*.html`, never against a Python mirror of the
+  script (`tests/test_apply_form.py`).
+- **`mapping.py`** — what goes in each field. Deterministic overrides win over the
+  model: `autocomplete` tokens, then label/name rules (name, email, phone, location,
+  links, salary, work authorization, how-heard, stored `answers`/`custom_answers`),
+  consent (privacy checked, marketing/account/data-sharing **never** unless the dossier
+  allows it), demographics only when recorded, uploads. A captcha/SSO/password field is
+  `skip`ped — and never listed as an unanswered question (`unresolved_required`), since
+  nothing the candidate could add would fill it. How-heard questions (and their "please specify (who referred you / which job post)"
+  follow-up) are answered from where the job was found (`FOUND_VIA[job.source]`, passed
+  as `_found_via`: the named board's option, else a job-board option, else "Other");
+  only a dossier `answers.how_heard` overrides it, and an unknown source stays a question.
+  Identity rules read what a field *is* before
+  where it sits: its label, then its other own words (name/id/placeholder), then hint and
+  section heading — LinkedIn's "Email" box under a "Join LinkedIn" heading once got the
+  profile URL. A page whose fields are a password and little else, with no upload, is an
+  account wall (`engine._account_wall`) and stops as `blocked: login`.
+  `unresolved_required` *does* report a
+  real gap, which is what makes the run stop with `needs_input` instead of submitting a
+  blank. Everything else goes to one fast-tier JSON-schema call with the dossier,
+  resume text, letter, and field list; a truncated reply is salvaged, and an
+  invented field index is dropped.
+- **`engine.py`** — the run: dossier check → resolve → page state → gate → reveal form →
+  documents → plan → (fill → verify → submit) → verdict, with the slow part off the critical path. The tailored resume + letter
+  start in the background (`_background`, daemon threads so Ctrl+C never waits on them)
+  as soon as the posting is known to be live and whose it is — after resolve and the
+  gone-check, so they are written from the employer's posting — and the gate, reveal and
+  field read run meanwhile. The LLM call for the open questions starts as soon as the
+  fields are read: it needs the resume and dossier, not the letter, because the
+  cover-letter text box is filled with the letter verbatim by a deterministic rule
+  (`mapping._letter_box_answer`, short labels only, so a question that mentions
+  "motivation" is not mistaken for it). Documents already in `applications/` for the
+  job are reused (the letter you read is the one sent); `--fresh` rewrites both, an `-x`
+  note rewrites the letter, and a drunk draft (`[or: …]` alternatives) is never reused.
+  Uploads and that box are planned once the
+  documents land; if the form re-rendered meanwhile, it is re-read and re-mapped. DSV,
+  Dec 2026: form ready at 10 s, documents at 136 s, nothing waiting on anything else. A run
+  that stops early (blocked, no form, open questions) still waits for the documents
+  and lists them — they are what applying by hand needs; a gone posting starts none. The reveal click must respect real visibility — boards render
+  0×0 duplicates (job-room.ch, Dec 2026) and clicking them does nothing — and may hand the
+  form to a *new tab* (`target="_blank"`), so `_reveal_form` returns the live page the form
+  is on and the engine's page rebinds. A 404 on a URL the engine itself derived (Ashby's
+  `/application`, HiBob's `/apply`) is re-checked against the posting before declaring it
+  gone: an invented URL's 404 is evidence about the guess, not about the job, and deleting
+  a live posting because of it removes the job from every deck. Wizard forms are filled in
+  passes (`_MAX_STEPS`), re-reading the page after each Next. A field the board mediates
+  itself is filled the way a person fills it: Lever's "Current location" is a search box
+  whose script wipes any `fill()`ed value on blur, so `_commit_typeahead` types, waits for
+  the board's own suggestion and clicks it (`_typeahead_candidates` shortens the query,
+  because a geocoder rejects "Zürich, Switzerland" but answers "Zürich"); a field still
+  empty afterwards is an unfilled one, and `_unfilled_required` re-reads the live DOM
+  (`_READBACK_JS`) and refuses to press submit while a **required** field the plan
+  promised is blank — an optional field the board would not take is the board's own
+  business, so it is not a refusal. `_apply_page_state` separates `gone` (the posting
+  was taken down: `_POSTING_GONE_RE` wording or a hard 404/410, the same code pair the
+  liveness scan trusts) from `error` (the page would not load); gone/closed end as
+  `rejected` **and** write the synced `no`/`offline` decision the startup scan writes
+  (`_record_offline`, never over `applied`), so a deleted posting leaves every deck
+  instead of being re-queued forever — Workday answers a deleted job with "The page you
+  are looking for doesn't exist." `_SUBMIT_TEXT_RE` matches submit labels in the
+  languages the boards in `jobs.csv` serve (EN/DE/NL/FR: `Apply now`, `Jetzt bewerben`,
+  `Solliciteer nu`, `Postulez`) and is anchored on the whole button text so a `Next` can
+  never be it; `_NEXT_TEXT_RE` drives the steps. The verdict is
+  deliberately tight because a wrong `applied` hides the job from every deck on every
+  device *and* gets it filed with UWV: `_confirmed()` reads the page **line by line**
+  and needs wording that says *our application* went *in*, with `_SUCCESS_DISQUALIFIERS`
+  rejecting a line that mentions a partner network or "your interest in". A page that
+  only thanks you for your interest lands on `unknown` — verify in your mail, do not
+  treat as applied. A captcha that appears only **on submit** (Workable's Cloudflare
+  "Verify you are human" under a button stuck on "Submitting…", Dec 2026) is `blocked`,
+  not `unknown`: nothing was sent. The engine never clicks it; a `--headed` run waits
+  `_HUMAN_CAPTCHA_WAIT_S` (5 min) for the candidate to tick it and then reads the
+  confirmation. Interactive sends (TUI `F`, shell `/autosend`) are headed for that
+  reason; dry runs and the queue stay headless. Turnstile mounts its iframe in a
+  *closed* shadow root, so `_visible_captcha` also checks `page.frames` for captcha
+  hosts. The capture logger never raises (`_safe_log_response`): Playwright's
+  `post_data` throws on gzip bodies, and a handler's traceback printed over the TUI. The run log holds every planned value untruncated (the console
+  shortens them), since that file is what a dry run is reviewed by. `_FAILURE_RE` catches a posting that expired in the meantime
+  (`rejected`). On `applied` it writes the same `"applied"` decision as `/applied` and
+  a TUI swipe (`_record_applied`), so the job disappears from every deck and shows up
+  in the UWV report. Every run leaves `applications/autoapply/<ts>-<company>.md`
+  (URL, documents, fields, planned values, refusals) plus screenshots.
+- **`batch.py`** — the queue. Saved jobs only, **general (non-climate) roles** by
+  default (fit ≥ `NONCLIMATE_MIN_FIT`, climate < 2 — the deck the feature was built
+  for; `--all-climate` / `general_only=False` for everything else), reachable per
+  `is_supported_source`, undecided in `job_decisions.json` (the store is the dedup: a
+  pass on the phone keeps a job out just like an application), ranked pearls → fit →
+  recency, default 5 (`-n`, `0` = all) with a delay between submissions. A confirmed
+  `applied` prints where to look for replies; `describe_source_support()` explains an
+  empty queue per source (which of your saved general roles are automatable at all,
+  now including HiBob and the iCIMS iframe case).
+
+Not automatable, by construction: anything behind a captcha box that needs a click, a
+bot wall, or a login (`blocked`); a posting whose apply page cannot be reached, or that
+links no application page at all — **arbeitnow is excluded from the queue** for this
+reason, since it re-hosts the posting and links only the company homepage (measured 5 of
+5 saved general roles, Dec 2026; `/autoapply <job>` still attempts one explicitly); a
+posting the board has already deleted (`rejected`, and dropped from the decks); and any
+required field with no answer (`needs_input`). A form opened in a new tab
+(`target="_blank"`) is now adopted when revealed, so job-room.ch and similar boards that
+hand the form to a fresh page are automatable as long as that page carries fillable
+fields — but a page that opens a tab with no form is still `unsupported`.
+
+### UWV Reporting (`src/jobfinder/sources/uwv.py`)
+
+Report your job applications to UWV (*sollicitatieactiviteiten doorgeven*). UWV
+requires each application to be filed separately on Mijn Werkmap
+(mijn.uwv.nl / werk.nl), which is DigiD-gated with no public API. DigiD's 2FA
+(SMS or the DigiD app) still needs a human to *receive* it, but the code itself
+can be relayed: the Android app reads the DigiD SMS and publishes it to a
+`digid_codes` Firestore collection, and `_wait_for_login` polls that collection
+and types the code into the login page — so a filing run needs at most one
+human action (letting the SMS land on the phone). This is therefore a
+**periodic, mostly hands-off** step, not per-application: it batches the
+applications from the last 3 weeks not yet reported and files them.
+
+- **`login()`** (`cli.py --uwv`) — opens a Playwright browser (persistent profile
+  in `.jobfinder_uwv_profile/`, like the WTTJ source) so you sign in to UWV with
+  DigiD once; the session persists on disk. It also logs the app's XHR/fetch
+  calls (URLs, bodies, response *shapes* only) to `.jobfinder_uwv_capture.jsonl`
+  — the same re-discovery trick as WTTJ, in case the filing API ever becomes
+  automatable.
+- **`pending_reports(lookback_days=None)`** — the applied jobs not yet reported
+  to UWV within the last `lookback_days` (default from
+  `UWV_REPORT_LOOKBACK_DAYS`, else 21 = 3 weeks), oldest first. Driven by the
+  decision store (`job_decisions.json` — synced with the phone, so applications
+  made on any device are all here); a matching `jobs.csv` row adds the URL and
+  location. Applications older than the window are not listed (UWV only needs
+  recent activity); a job with no parseable date is still listed.
+- **`run()`** (`/uwv` in the shell) — lists the pending applications, opens the
+  browser on the filing page, and (after you confirm) auto-files each one: it
+  clicks the task's *Extra sollicitatieactiviteit doorgeven* button (the form
+  is hidden until then), fills the activity type / date / functie / bedrijf /
+  contactpersoon ("onbekend"), submits, and repeats — one DigiD login per
+  session; the 2FA code is typed by the phone relay when available, else by
+  hand in the window. UWV's own quirks it handles:
+  the title field's allowlist validator (dashes/quotes folded, `%` → "
+  procent"), dates clamped into the task's *Periode* window, the session
+  modals, and Chrome's date autofill. Filed ones are marked reported via
+  `mark_reported()`, which records the keys + `last_report_ts` in gitignored
+  `uwv_reported.json`.
+- **`due()`** — true when never reported or the last report is older than
+  `UWV_REPORT_INTERVAL_DAYS` (default 7). The shell prints a `📮 N application(s)
+  to file with UWV — /uwv` nudge at startup when it's due and there's something
+  to file.
+- **DigiD 2FA phone relay** — the Android app's `DigidSmsReceiver` (manifest:
+  `RECEIVE_SMS` + `SMS_RECEIVED`) extracts the code from a DigiD SMS
+  (`data/DigidSms.kt`, strict filter: sender/text must name DigiD or a
+  verification code, plus a standalone 4–10 digit run; longest run wins) and
+  writes it to `digid_codes/<code>` (`Sync.pushDigidCode`, `ts` = unix seconds).
+  On the laptop, `FirebaseSync.latest_digid_code(since_ts)` reads it and
+  `_wait_for_login` fills the login page's numeric code field and submits —
+  never re-entering a code already on the page, and only accepting codes that
+  arrived after the login page opened. Sync unconfigured = the relay is simply
+  off (manual entry). `/uwv relay-test [code]` publishes a test code to prove
+  the path end to end without a DigiD login.
+  On the phone, adb cannot inject `SMS_RECEIVED` (real-device telephony only),
+  so the receiver also answers a test action —
+  `adb shell 'am broadcast -n dev.milo.jobfinder/.data.DigidSmsReceiver -a
+  dev.milo.jobfinder.TEST_SMS --es sender DigiD --es body "..."'` (note the
+  outer single quotes so the device shell keeps the body's quotes) — which runs
+  the same extract+relay path; verified end to end on a Pixel 8 (code relayed to
+  Firestore, laptop `_relay_poll` picks it up).
+
+`/uwv login` re-logs in. The module is not a search source (not in
+`ALL_SOURCES`); it only reads the decision store and drives a browser.
 
 ### Agent Loop (`ClaudeAgent` class)
 
@@ -174,7 +459,7 @@ Source searchers are in `sources/<name>.py`; `search_jobs`, `verify_jobs_online`
 - **`search_jobsincarbon()`** — Jobs in Carbon (`jobsincarbon.com` — migrated off niceboard) via its sitemap; title-filters slugs, then fetches each match's page for its JSON-LD JobPosting (title/company/location/date). Location filtered *after* the fetch, so no role is dropped by a fetch cap before it is location-checked.
 - **`search_remoteimpact()`** — Remote Impact's climate & environment category (HTML). Pages `?page=N` (the old `page/N/` form 404'd) for `_REMOTEIMPACT_MAX_PAGES` (~2 weeks; cards are undated) and parses each card's real location instead of hardcoding "Remote".
 - **`search_climatejobs()`** — climate.jobs (server-rendered HTML, ~24 cards/page, date-sorted pagination with a 90-day stop). Carries Remote Climate Jobs' premium listings when the logged-in `cj_session` cookie is set (`CLIMATEJOBS_SESSION` in `.env`; obtained via magic-link login — expires after ~30 days, re-login and re-copy when it lapses). Uses `/jobs/location/<country>` pages for server-side location filtering, `?q=` for free-text queries.
-- **`validate_jobs_batch()`** — Sends jobs in batches of 15 (6 parallel workers) to `claude-haiku-4-5` with a JSON-schema-constrained response (`output_config.format`), falling back to source-based priors if the API is unavailable (climate-only boards get climate=4). Scores `fit` (0–5 role: tech focus, product/vision ownership, team leadership), `startup` (0–5 startup-ness: 5 = scrappy startup, 0 = bureaucratic enterprise), and `climate` (0–5 company mission) with a one-line `reason`. A **pearl** (supermatch) is all three ≥ 4 with sum ≥ 13 (`candidate_profile.is_pearl`); pearls sort first in both decks, get a 🦪 banner, and their cover letters come as "drunk drafts" (see src/jobfinder/documents/cover_letter.py).
+- **`validate_jobs_batch()`** — Sends jobs in batches of 15 (6 parallel workers) to `claude-haiku-4-5` with a JSON-schema-constrained response (`output_config.format`), falling back to source-based priors if the API is unavailable (climate-only boards get climate=4). Scores `fit` (0–5 role: tech focus, product/vision ownership, team leadership), `startup` (0–5 startup-ness: 5 = scrappy startup, 0 = bureaucratic enterprise), and `climate` (0–5 company mission) with a one-line `reason`. A **pearl** (supermatch) is all three ≥ 4 with sum ≥ 13 (`candidate_profile.is_pearl`); pearls sort first in both decks, get a 🦪 banner, and are offered a "drunk draft" cover letter (see src/jobfinder/documents/cover_letter.py).
 - **`src/jobfinder/pipeline/jev.py`** — Optional TypeSafe Jev (`TYPESAFE_API_KEY`; one POST per job to `api.typesafe.ai/v1/systemone`, Score/Noul questions run in parallel, numbers only). `search_jobs` runs it after descriptions are fetched: three 6-level Scores (fit from `FIT_RUBRIC` + candidate profile, startup, climate) that override the LLM's scores (disagreements ≥ 2 are noted in `reason`), plus a Noul "region-locked" (≥ 0.8 drops the job unless its location field already names the searched place; drops land in `location_debug.csv` as `Jev: region-locked`). Jobs failing the fit/climate thresholds on Jev's scores are dropped *before* the LLM step, so the LLM only writes the one-line `reason` for survivors (and still does the full scoring for jobs Jev couldn't judge). No key or an API failure = LLM validator alone.
 - **`search_cdrjobs()`** — CDRjobs (cdrjobs.earth/job-board, ~600 carbon-removal jobs). The Wix page is just a pym iframe over `embed.cdrjobs.earth`, whose Apollo GraphQL API (`prod-backend.cdrjobs.earth/graphql`, no login, introspection off) takes `clientKey` = the embed UUID. `limit` caps at 100, so it walks the keyset cursor `pagination{takeAfter: last publishedAt, takeAfterId: last id}`. Title/location filtered locally; `sourceUrl` is the employer's own ATS posting. If it breaks, re-read the embed URL from the page's "Add job board" HTML-embed snippet and the queries from the embed's `_next/static/chunks/*.js`.
 - **`search_wttj()` / `src/jobfinder/sources/wttj.py`** — Welcome to the Jungle (ex-Otta), **optional**. `app.welcometothejungle.com` is login-only (Google SSO) with no public API, so `cli.py --login-wttj` opens Playwright's bundled Chromium on a persistent profile (`.jobfinder_wttj_profile/`, gitignored) where the user signs in once; it also logs the app's API calls (URLs/bodies/response *shapes*, never headers/cookies) to `.jobfinder_wttj_capture.jsonl` for re-discovering the API if it changes. Playwright is the `wttj` extra (`uv sync --extra wttj && uv run playwright install chromium`); `search_wttj` silently returns `[]` without the profile or Playwright. Headless, it POSTs the app's GraphQL (`api.exp.welcometothejungle.com/graphql`, `_otta_session` cookie + `x-csrf-token` = the `_csrf_token` cookie): `jobRecommendations(ignoreSubfunctions: true)` (~90 roles; the strict queue is a handful) then `publicJob(externalId)` per job. It is a personalized queue, not a search, and read-only — never send `CreateJobReaction` (it would swipe on the user's real account). `insertedAt` is first-seen, not freshness, so jobs are undated. An expired session prints a re-login hint.
@@ -335,9 +620,12 @@ job_decisions.json (last `ts` wins; a swipe on one device hides the job everywhe
 `descriptions` ↔ job_descriptions.json (pushed on fetch, pulled on cache miss — so a
 page one device can't scrape is served from the other's fetch;
 `fetch_job_description` additionally falls back to the `r.jina.ai` rendering proxy
-for bot-walled/JS-only pages), and `replies` → job_replies.json (doc id
+for bot-walled/JS-only pages), `replies` → job_replies.json (doc id
 `sha1(rfc822 message-id)`, one doc per email not per job; the Android inbox scan is
-the only writer and Python pulls it read-only — see "Inbox Replies"). Python talks Firestore REST (no SDK); the Android app
+the only writer and Python pulls it read-only — see "Inbox Replies"), and
+`digid_codes` (doc id = the code itself; the Android app's SMS receiver is the
+only writer, `_wait_for_login` the only reader — the DigiD 2FA relay, see "UWV
+Reporting"). Python talks Firestore REST (no SDK); the Android app
 uses the Firebase SDK (`data/Sync.kt`) against the same collections. Hooks:
 `save_jobs` pushes new rows (`_push=False` inside sync itself), `run_profile_search`/
 `run_connection_search`/`run_tui` pull *then push* at startup (a plain `sync_down`
@@ -368,6 +656,10 @@ Defined in `.env` (see `.env.example`):
   the same retry/fallback. Every generation call prints the model it really runs on (`llm.describe_model`), and the resume
   and cover-letter passes stream the rig's reasoning (dimmed) so you can read along. Override
   with `MARVIN_BASE_URL` / `MARVIN_MODEL`.
+- `MARVIN_ALL` (optional, default off) — route EVERY LLM call to the rig, fast tier included
+  (job validation, apply-mapping, connection classification, resume parsing). For when
+  OpenRouter credits are out and the rig is up. The rig model must be loaded (or loadable);
+  `MARVIN_MODEL` pins which one.
 - `MARVIN_THINKING` (optional, default `low`) — rig chat-template knob for cover letters
   and resume tailoring: `off` = enable_thinking=false, else passed as `reasoning_effort`
   (`low`/`medium` cost about the same on flash-next; `high` is ~3x slower for no gain).
@@ -376,4 +668,6 @@ Defined in `.env` (see `.env.example`):
 - `ANTHROPIC_API_KEY` (anthropic mode — agent loop `claude-opus-4-8`, validation `claude-haiku-4-5`, cover letters, resume tailoring)
 - `ADZUNA_APP_ID` / `ADZUNA_API_KEY` (optional, for Adzuna source)
 - `CLIMATEJOBS_SESSION` (optional — logged-in `cj_session` cookie for climate.jobs; unlocks the Remote Climate Jobs premium cards, free subset works without it)
+- `UWV_REPORT_INTERVAL_DAYS` (optional — how often the shell nudges you to file applications with UWV; default 7)
+- `UWV_REPORT_LOOKBACK_DAYS` (optional — how far back `/uwv` looks for applications to file; default 21 = 3 weeks)
 - `FIREBASE_API_KEY` / `FIREBASE_PROJECT_ID` / `FIREBASE_EMAIL` / `FIREBASE_PASSWORD` (optional, cross-device sync)

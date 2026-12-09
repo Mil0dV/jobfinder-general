@@ -1,0 +1,59 @@
+{
+  "_comment": "Copy to apply_identity.json (gitignored) and fill in. Auto-apply refuses to run without first_name / last_name / email. Anything left blank here is asked of you per job instead of guessed — and a required field with no answer stops the submission, it never invents a fact. `uv run python -m jobfinder.apply.identity` writes this interactively.",
+
+  "identity": {
+    "full_name": "Jane Doe",
+    "first_name": "Jane",
+    "last_name": "Doe",
+    "email": "jane@example.com",
+    "phone": "+31 6 00 00 00 00",
+    "location": "Amsterdam, Netherlands",
+    "linkedin": "https://www.linkedin.com/in/janedoe",
+    "github": "",
+    "nationality": ""
+  },
+
+  "consent": {
+    "_comment": "Which boxes may be ticked automatically. Absent = the default shown.",
+    "privacy_policy": true,
+    "terms": true,
+    "third_party_vendors": true,
+    "marketing": false,
+    "create_account_receive_jobs": false,
+    "data_sharing": false
+  },
+
+  "answers": {
+    "_comment": "The recurring screening questions. Keys are matched as case-insensitive substrings of the question on the form.",
+    "work_authorization": "EU citizen, no permit required",
+    "needs_sponsorship": "No",
+    "salary_expectation": "",
+    "how_heard": "company website",
+    "notice_period": "1 month",
+    "availability": "1st of next month",
+    "current_employer": "",
+    "years_experience": "10"
+  },
+
+  "custom_answers": {
+    "_comment": "Question → answer, verbatim. The key only has to be a distinctive substring; the LLM maps the form's wording onto it.",
+    "why do you want to work here": "I have been following {company}'s work on {topic} and …",
+    "what interests you about this role": ""
+  },
+
+  "demographics": {
+    "_comment": "Only ever used for optional forms; blank = skipped, never guessed. US/EEOC forms mark these required, which will stop an auto-submission by design.",
+    "gender": "",
+    "race_ethnicity": "",
+    "veteran_status": "",
+    "disability_status": "",
+    "date_of_birth": "",
+    "pronouns": ""
+  },
+
+  "documents": {
+    "_comment": "Optional pinned uploads; empty = the tailored resume / cover letter this tool generated for the job.",
+    "resume": "",
+    "cover_letter": ""
+  }
+}

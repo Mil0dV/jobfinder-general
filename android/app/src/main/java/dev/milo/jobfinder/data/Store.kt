@@ -275,6 +275,40 @@ class Store private constructor(private val dir: File) {
         val remoteKeys = remoteJobs.map { Sync.jobKey(it) }.toSet()
         Sync.pushJobs(loadJobs().filter { Sync.jobKey(it) !in remoteKeys })
         Sync.pushReplies(replies.asJson())
+        refreshIncomeState()
         return "sync: +${newJobs.size} jobs, +$mergedDecisions decisions"
+    }
+
+    // --- UWV zero-income declaration state --------------------------------------
+
+    private val incomeStateFile = File(dir, "uwv_income.json")
+
+    /**
+     * Refresh the cached zero-income declaration bookkeeping from the laptop's
+     * `uwv_state` doc. The phone never files it (no browser/DigiD here) — it only
+     * mirrors the laptop's record so the menu can nudge when this month is still
+     * unfiled. Best-effort: a sync failure keeps the previous cache.
+     */
+    fun refreshIncomeState() {
+        if (!Sync.enabled) return
+        val reported = Sync.pullIncomeState()
+        if (reported.isEmpty()) return // sync off / doc missing: keep the cache
+        try {
+            incomeStateFile.writeText(
+                JSONObject().put("reported", org.json.JSONArray(reported.toList())).toString()
+            )
+        } catch (e: Exception) { /* best-effort */ }
+    }
+
+    /** True when this month's zero-income declaration is not filed yet. */
+    fun incomeDue(): Boolean {
+        val reported = try {
+            val arr = JSONObject(incomeStateFile.readText()).optJSONArray("reported")
+            (0 until (arr?.length() ?: 0)).map { arr!!.getString(it) }.toSet()
+        } catch (e: Exception) {
+            emptySet()
+        }
+        val month = java.time.YearMonth.now().toString() // "YYYY-MM"
+        return month !in reported
     }
 }

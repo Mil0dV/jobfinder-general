@@ -26,6 +26,10 @@ wttj = [
     "playwright>=1.45.0",
 ]
 
+apply = [
+    "playwright>=1.45.0",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

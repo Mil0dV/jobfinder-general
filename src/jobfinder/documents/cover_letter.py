@@ -793,7 +793,8 @@ def make_output_stem(prefix: str, company: str, role: str) -> str:
 
 
 def _save_cover_letter_pdf(text: str, filename_stem: str) -> str:
-    """Save cover letter text as a PDF in the applications dir. Returns PDF path."""
+    """Save cover letter text as a PDF in the applications dir. Returns PDF path
+    (the docx path when LibreOffice is missing or fails)."""
     os.makedirs(_OUTPUT_DIR, exist_ok=True)
 
     # Build a simple docx
@@ -843,7 +844,7 @@ def generate_cover_letter(
 ):
     """Generate and stream a cover letter for a job.
 
-    drunk=True (used for pearl supermatches) swaps in the standalone drunk
+    drunk=True (only on request: /drunk, proposed for pearls) swaps in the standalone drunk
     system prompt (visibly drunk: self-interruptions, tangents, loosening
     grammar) and replaces the polish pass with a morning-after tell check that
     strips AI tells without sobering the letter up, annotating each rewritten
@@ -888,14 +889,15 @@ def generate_cover_letter(
     else:
         text = _stream_response(_cover_letter_system_prompt(), user_prompt, header)
 
-    if text and lang_note:
+    if not text:
+        return None
+    if lang_note:
         # The canonical closing is English-only; the model already closed in-language.
-        _save_cover_letter_pdf(text, make_output_stem("CL", company, title))
-    elif text:
-        signed = _ensure_frame(text)
-        if signed.strip() != text.strip():
-            print(f"   Saved with greeting/closing normalized:\n\n{signed}\n")
-        _save_cover_letter_pdf(signed, make_output_stem("CL", company, title))
+        return _save_cover_letter_pdf(text, make_output_stem("CL", company, title))
+    signed = _ensure_frame(text)
+    if signed.strip() != text.strip():
+        print(f"   Saved with greeting/closing normalized:\n\n{signed}\n")
+    return _save_cover_letter_pdf(signed, make_output_stem("CL", company, title))
 
 
 def estimate_salary(job: dict | None = None, url: str = "", description: str = ""):

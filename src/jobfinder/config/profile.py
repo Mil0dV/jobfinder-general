@@ -270,8 +270,9 @@ HOME_COUNTRIES = _normalize_home_countries(
     _locations.get("home_countries") or _DEFAULT_HOME_COUNTRIES
 )
 
-# Whether pearls automatically get the "drunk draft" cover letter treatment
-# (see cover_letter.py). Explicit /drunk always works regardless.
+# Whether a pearl's (sober) cover letter ends with a proposal to try a "drunk draft"
+# (see cover_letter.py). Never automatic: everything that gets sent — the TUI's `a`,
+# auto-apply — is sober. Explicit /drunk always works regardless.
 DRUNK_MODE_ENABLED = bool(_config.get("drunk_mode", True))
 
 # Preferred cover letter language: a language name, or "job" to match each posting.
@@ -279,7 +280,7 @@ COVER_LETTER_LANGUAGE = str(_config.get("cover_letter_language") or "English").s
 
 # A "pearl" is a supermatch: strong on all three scores (role fit, startup-ness,
 # climate), with at least one 5 among them. Pearls jump to the front of the deck
-# and get the looser "drunk draft" cover letter treatment.
+# and are offered the looser "drunk draft" cover letter (/drunk).
 _pearls = _config.get("pearls") or {}
 PEARL_MIN_EACH = int(_pearls.get("min_each", 4))
 PEARL_MIN_TOTAL = int(_pearls.get("min_total", 13))

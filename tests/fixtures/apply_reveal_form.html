@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- A board that reveals its form behind a tab, next to a hidden duplicate of its
+     Apply link (job-room.ch, live Dec 2026). Clicking the 0x0 anchor does nothing, so
+     `_reveal_form` has to filter on real size; the real control is a tab whose label
+     does not contain the word "Apply". -->
+<meta charset="utf-8">
+<h1>Senior Data Engineer</h1>
+<a id="decoy" href="#other" style="width:0;height:0;display:inline-block">Apply now</a>
+<div role="tablist">
+  <button role="tab" id="tab-desc" aria-selected="true">Description</button>
+  <button role="tab" id="tab-apply" aria-selected="false" onclick="reveal()">Application</button>
+</div>
+<div id="body"><p>The role: pipelines, warehouses, and a friendly team.</p></div>
+<script>
+function reveal() {
+  document.getElementById('body').innerHTML =
+    '<label for="fn">First name</label><input id="fn" name="first_name">' +
+    '<label for="em">Email</label><input id="em" name="email" type="email">';
+  document.getElementById('tab-apply').setAttribute('aria-selected', 'true');
+}
+</script>

@@ -225,4 +225,44 @@ object Sync {
             )
         } catch (e: Exception) { /* best-effort */ }
     }
+
+    /**
+     * Relay a DigiD login code to the laptop (`digid_codes` collection). The
+     * document id is the code itself, so a repeated code is one doc, not two.
+     * `ts` is unix seconds — the unit the laptop's reader compares against.
+     * Blocking; call off the main thread. Best-effort: a failure just means the
+     * laptop waits for manual code entry.
+     */
+    fun pushDigidCode(code: String) {
+        if (code.isBlank()) return
+        val db = db() ?: return
+        try {
+            Tasks.await(
+                db.collection("digid_codes").document(code)
+                    .set(
+                        mapOf(
+                            "code" to code,
+                            "ts" to (System.currentTimeMillis() / 1000).toString(),
+                        )
+                    )
+            )
+        } catch (e: Exception) { /* best-effort */ }
+    }
+
+    /**
+     * The laptop's zero-income declaration bookkeeping (`uwv_state` collection,
+     * single doc `state`): which 'YYYY-MM' months are already filed. Read-only
+     * here — the laptop owns the collection. Blocking; call off the main
+     * thread. Returns an empty set when sync is off or the doc is missing.
+     */
+    fun pullIncomeState(): Set<String> {
+        val db = db() ?: return emptySet()
+        return try {
+            val doc = Tasks.await(db.collection("uwv_state").document("state").get())
+            val reported = doc.data?.get("reported") as? String ?: ""
+            reported.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        } catch (e: Exception) {
+            emptySet()
+        }
+    }
 }

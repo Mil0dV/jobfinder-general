@@ -6,6 +6,8 @@ import atexit
 import difflib
 import os
 import re
+import tempfile
+import threading
 import readline  # arrow keys, history, Tab completion, Ctrl+R in input()
 import select
 import subprocess
@@ -16,6 +18,7 @@ from dataclasses import dataclass
 from jobfinder.agent.loop import root_agent
 from jobfinder.config.paths import PROJECT_ROOT
 from jobfinder.documents.cover_letter import (
+    _OUTPUT_DIR,
     answer_application_question,
     estimate_salary,
     extract_job_meta,
@@ -118,6 +121,92 @@ def _handle_apply_command(cmd: dict):
     generate_cover_letter(job, extra_context=extra, url=cmd.get("url") or "")
 
 
+def _auto_apply_job(value: str) -> dict | None:
+    """Resolve a `JOB|URL` argument into a jobs.csv-shaped dict for auto-apply.
+
+    A bare URL that jobs.csv does not know yet is registered first (source
+    "shared"), so the run lands in the same store/sync as every other job and
+    /applied + the UWV report can see it afterwards.
+    """
+    from datetime import date
+
+    cmd = _parse_standalone_val(value)
+    if cmd is None:
+        print(f"   Expected a job number or URL, got '{value}'")
+        return None
+    if cmd.get("job_number"):
+        job = get_job_by_number(cmd["job_number"])
+        if not job:
+            print(f"   Job #{cmd['job_number']} not found.")
+            return None
+        return job
+
+    url = cmd["url"]
+    from jobfinder.apply import resolve
+
+    print(f"   Fetching job description from {url}…")
+    role_desc = fetch_job_description(url)
+    company, title = extract_job_meta(role_desc)
+    _register_url_job(url, role_desc)
+    return {
+        "title": title,
+        "company": company,
+        "url": url,
+        "location": "",
+        "salary": "Not listed",
+        "posted_date": date.today().isoformat(),
+        "wfh_policy": "Unknown",
+        "snippet": (role_desc or "")[:500],
+        "source": resolve.aggregator_of(url) or "shared",
+        "fit_score": 4,
+        "startup_score": 3,
+        "climate_score": 3,
+        "_desc": role_desc,
+    }
+
+
+def _handle_auto_apply_command(args):
+    """`--auto-apply [JOB|URL]`: one job when given a target, otherwise the queue."""
+    from jobfinder.apply import batch
+
+    if args.job_titles:
+        print(
+            "\nError: unexpected positional argument "
+            f"'{args.job_titles}'.\n\nAuto-apply takes its target as a flag:\n"
+            "  jobfinder --auto-apply 5          # one saved job\n"
+            "  jobfinder --auto-apply            # the saved general-role queue\n"
+            "and notes as -x:  jobfinder --auto-apply 5 -x 'mention the referral'"
+        )
+        return
+    mode = "plan" if args.dry_run else ("auto" if args.auto_send else "review")
+    headless = False if args.headed else None  # the engine's default per mode
+    extra = args.extra
+    if (args.auto_apply or "").strip():
+        job = _auto_apply_job(args.auto_apply.strip())
+        if not job:
+            return
+        from jobfinder.apply import engine
+
+        result = engine.apply_job(
+            job, mode=mode, headless=headless, extra_context=extra, fresh=args.fresh
+        )
+        engine.report(result)
+        return
+
+    limit = args.limit if args.limit is not None else batch.DEFAULT_MAX_JOBS
+    jobs = batch.candidates(general_only=not args.all_climate, max_jobs=limit)
+    if not jobs:
+        print(batch.describe_source_support())
+    batch.run_queue(
+        jobs=jobs,
+        mode=mode,
+        headless=headless,
+        extra_context=extra,
+        general_only=not args.all_climate,
+        max_jobs=limit,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Interactive shell: a slash-command REPL with persistent history, Tab
 # completion, did-you-mean hints, and Claude-Code-style conveniences.
@@ -128,9 +217,7 @@ def _handle_apply_command(cmd: dict):
 # keeps working byte-for-byte; slash is purely additive.
 # ---------------------------------------------------------------------------
 
-INTERACTIVE_HISTORY_FILE = os.path.join(
-    PROJECT_ROOT, ".jobfinder_history"
-)
+INTERACTIVE_HISTORY_FILE = os.path.join(PROJECT_ROOT, ".jobfinder_history")
 
 # Legacy two-word forms collapsed to a single verb before dispatch.
 _MULTIWORD = [
@@ -169,6 +256,140 @@ class _Ctx:
         # True when the shell was opened from a TUI card ('a' on the deck);
         # /applied then exits back to the deck instead of advancing the queue.
         self.from_tui: bool = False
+        # Background generations kicked off by 'a' on a TUI card, in start order:
+        # {"key", "label", "thread"}. Reported at the prompt, never mid-stream.
+        self.bgs: list = []
+
+
+def _bg_thread(target):
+    """Run a generation in a daemon thread (prints are swallowed while the TUI owns the screen)."""
+
+    def run():
+        try:
+            target()
+        except Exception as e:  # a broken generation must never kill the deck
+            print(f"   ✗ Background generation failed: {type(e).__name__}: {e}")
+
+    t = threading.Thread(target=run, daemon=True, name="jobfinder-bg")
+    t.start()
+    return t
+
+
+def _bg_report(ctx) -> None:
+    """Announce finished background generations and forget them (call at a prompt)."""
+    for b in list(ctx.bgs):
+        if not b["thread"].is_alive():
+            ctx.bgs.remove(b)
+            print(f"   ✓ Background generation ready: {b['label']}")
+
+
+def _resume_stem(job: dict) -> str | None:
+    """The tailored-resume filename stem for a job (shared by the bg kick and
+    the dedup check, so they can never disagree)."""
+    company, title = job.get("company", ""), job.get("title", "")
+    return make_output_stem("Resume", company, title) if company and title else None
+
+
+def _kick_bg_resume(ctx, job: dict, role_desc: str) -> None:
+    """Tailor the resume for a TUI card in a *subprocess* (the 'a' key's other half).
+
+    A subprocess, not a thread: the TUI swaps `sys.stdout` for a devnull while it
+    owns the screen, and a thread's prints would vanish into it (or garble the
+    screen if it didn't). The child's output is captured (not shown live — the
+    deck never garbles); on success the last lines print when the worker thread
+    finishes. Tracked in `ctx.bgs` so the shell reports it when it completes.
+    """
+    company, title = job.get("company", ""), job.get("title", "")
+    resume_name = _resume_stem(job)
+
+    fd, desc_path = tempfile.mkstemp(prefix="jobfinder_desc_", suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(role_desc)
+
+    cmd = [sys.executable, "-m", "jobfinder.documents.resume_tailor", "--desc", desc_path]
+    if resume_name:
+        cmd += ["--output-name", resume_name]
+
+    def work():
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                check=True,
+                env=os.environ,
+                cwd=str(PROJECT_ROOT),
+                text=True,
+            )
+            if proc.stdout:
+                tail = "\n".join(proc.stdout.strip().splitlines()[-4:])
+                print(f"   ✓ Background resume ready for {company} — {title}\n{tail}")
+        except subprocess.CalledProcessError as e:
+            print(f"   ✗ Background resume tailoring failed (exit {e.returncode}).")
+        except OSError as e:
+            print(f"   ✗ Background resume tailoring could not start: {e}")
+        finally:
+            try:
+                os.unlink(desc_path)
+            except OSError:
+                pass
+
+    thread = _bg_thread(work)
+    ctx.bgs.append(
+        {
+            "key": f"resume:{job.get('url', '') or f'{company}|{title}'}",
+            "label": f"resume — {company} {title}",
+            "thread": thread,
+        }
+    )
+
+
+def _generate_apply(
+    job: dict,
+    role_desc: str,
+    ctx: "_Ctx | None" = None,
+    extra: str = "",
+    skip_cl: bool = False,
+) -> None:
+    """Generate the application documents for a job, skipping what already exists.
+
+    The resume runs as a background subprocess (boilerplate — no stream to
+    watch); the cover letter streams live, in this process (the interesting
+    part: draft, tell-check rewrite, the rig's reasoning). A document that
+    already exists in applications/ is not regenerated — pressing apply twice
+    only fills the gaps (`extra` guidance forces a fresh CL draft via _gen).
+
+    `skip_cl` is the shell's /apply: the CL already streamed; this only makes
+    sure the resume exists.
+    """
+    global _RUNTIME_CTX
+    if ctx is None:
+        if _RUNTIME_CTX is None:
+            _RUNTIME_CTX = _Ctx()
+        ctx = _RUNTIME_CTX
+
+    stem = _resume_stem(job)
+    resume_exists = bool(stem) and os.path.exists(os.path.join(_OUTPUT_DIR, f"{stem}.docx"))
+    if not resume_exists:
+        _kick_bg_resume(ctx, job, role_desc)
+    else:
+        print(f"   ✓ Resume already tailored: {stem}.docx (skipping)")
+    if skip_cl:
+        return
+    company, title = job.get("company", ""), job.get("title", "")
+    cl_stem = make_output_stem("CL", company, title)
+    cl_exists = os.path.exists(os.path.join(_OUTPUT_DIR, f"{cl_stem}.pdf")) or os.path.exists(
+        os.path.join(_OUTPUT_DIR, f"{cl_stem}.docx")
+    )
+    if cl_exists and not extra:
+        print(
+            f"   ✓ Cover letter already generated: {cl_stem} (skipping — "
+            "`/cl - <note>` or /redo regenerates it)"
+        )
+        return
+    # Always sober here: a drunk draft is only ever proposed (see _gen), never sent
+    # out as the letter a card's `a` produces.
+    _gen(ctx, "cl", job, "", role_desc, extra=extra)
 
 
 # --- target resolution (#, @name, url, or the active session job) ------------
@@ -315,21 +536,19 @@ def _resolve_target(args: str, ctx: _Ctx) -> tuple[dict | None, str, str, str] |
     return job, url, role_desc, extra
 
 
-def _gen(ctx, kind, job, url, role_desc, extra="", question=None):
+def _gen(ctx, kind, job, url, role_desc, extra="", question=None, drunk_override=None):
     """Run a generation and remember it for /retry and /redo.
 
-    Pearl supermatches get the "drunk draft" cover letter (when drunk_mode is
-    enabled in the profile): rougher and more creative on purpose, since those
-    get rewritten by hand anyway. kind "drunk" (the /drunk command) forces
-    that mode for any job; kind "sober" (the /sober command) forces the
-    regular cover letter even for a pearl.
+    Cover letters are sober unless asked for: only kind "drunk" (the /drunk command)
+    writes the "drunk draft" — rougher and more creative on purpose, raw material to
+    rewrite by hand. For a pearl supermatch (when drunk_mode is enabled in the
+    profile) the sober letter ends with a proposal to try one; it is never chosen
+    automatically, so nothing that gets sent — the TUI's `a`, auto-apply — can be a
+    drunk draft. kind "sober" (/sober) is the regular letter, kept as an alias.
     """
     from jobfinder.config.profile import DRUNK_MODE_ENABLED, is_pearl
 
-    if kind == "sober":
-        drunk = False
-    else:
-        drunk = kind == "drunk" or (DRUNK_MODE_ENABLED and bool(job) and is_pearl(job))
+    drunk = drunk_override if drunk_override is not None else kind == "drunk"
     if kind in ("cl", "drunk", "sober"):
         generate_cover_letter(
             job, extra_context=extra, url=url, description=role_desc if not url else "", drunk=drunk
@@ -348,6 +567,11 @@ def _gen(ctx, kind, job, url, role_desc, extra="", question=None):
         estimate_salary(job=job, url=url, description=role_desc if not url else "")
     elif kind == "answer":
         answer_application_question(question, job=job, url=url)
+    if kind in ("cl", "apply") and not drunk and DRUNK_MODE_ENABLED and job and is_pearl(job):
+        print(
+            "\n   🦪 This one is a pearl. Want a rougher drunk draft to rewrite by hand? "
+            "/drunk" + (" - <note>" if extra else "") + "  (from the deck: A, then /drunk)"
+        )
     ctx.last_gen = {
         "kind": kind,
         "job": job,
@@ -356,6 +580,18 @@ def _gen(ctx, kind, job, url, role_desc, extra="", question=None):
         "extra": extra,
         "question": question,
     }
+    _bg_report(ctx)  # a finished background generation is announced at this prompt
+
+
+def _bg_notice(ctx) -> None:
+    """One-line status of still-running background generations (at the shell prompt)."""
+    running = [b for b in ctx.bgs if b["thread"].is_alive()]
+    if running:
+        print(
+            "   ⏳ Generating in the background: "
+            + ", ".join(b["label"] for b in running)
+            + " — keep swiping; you will hear when they are ready"
+        )
 
 
 # --- command handlers --------------------------------------------------------
@@ -388,7 +624,15 @@ def _cmd_resume(args, ctx):
 def _cmd_apply(args, ctx):
     r = _resolve_target(args, ctx)
     if r:
-        _gen(ctx, "apply", r[0], r[1], r[2], extra=r[3])
+        job, url, role_desc, extra = r
+        if not role_desc and job and job.get("url"):
+            _, role_desc = _resolve_job_context({"job": job})
+        if not role_desc:
+            print("   Could not fetch the job description — nothing to generate.")
+            return
+        # The CL already streamed (the deck's apply key / a previous /apply):
+        # only make sure the resume exists.
+        _generate_apply(job, role_desc, ctx, extra=extra, skip_cl=True)
 
 
 def _cmd_applied(args, ctx):
@@ -439,6 +683,52 @@ def _cmd_applied(args, ctx):
             print(f"   🎉 All {len(ctx.queue)} liked jobs handled. Queue finished.")
         return
     return False
+
+
+def _autoapply_run(args, ctx, mode: str):
+    """Shared body of /autoapply (review, then send) and /autosend (trusted send)."""
+    from jobfinder.apply import batch, engine
+
+    target, extra = _split_target_extra(args)
+    limit = None
+    if target.lower().split()[:1] in (["queue"], ["all"]):
+        words = target.split()[1:]
+        if words and words[0].isdigit():
+            limit = int(words[0])
+        jobs = batch.candidates(general_only=True, max_jobs=limit or batch.DEFAULT_MAX_JOBS)
+        if not jobs:
+            print("\n" + batch.describe_source_support())
+        batch.run_queue(
+            jobs=jobs,
+            mode=mode,
+            extra_context=extra,
+            max_jobs=limit or batch.DEFAULT_MAX_JOBS,
+        )
+        return
+
+    r = _resolve_target(args, ctx)
+    if r is None:
+        return
+    job, url = r[0], r[1]  # r[2] is the fetched description; auto-apply re-fetches it
+    if not job:
+        # A URL that is not in jobs.csv yet: register it, then apply to it.
+        job = _auto_apply_job(url)
+        if not job:
+            return
+    result = engine.apply_job(job, mode=mode, extra_context=extra)
+    engine.report(result)
+    if ctx.from_tui and result["status"] == "applied":
+        return False  # back to the deck, which advances past this card
+
+
+def _cmd_autoapply(args, ctx):
+    """Auto-apply with review: plan the form, show it, send what you approve."""
+    return _autoapply_run(args, ctx, mode="review")
+
+
+def _cmd_autosend(args, ctx):
+    """Auto-apply without review where the board has earned it; else review it."""
+    return _autoapply_run(args, ctx, mode="auto")
 
 
 def _cmd_inbox(args, ctx):
@@ -863,7 +1153,7 @@ def _build_registry():
         Command(
             "drunk",
             _cmd_drunk,
-            "Cover letter as a drunk draft (what pearls get)",
+            "Cover letter as a drunk draft (proposed for pearls)",
             "drunk [#|@name|url] [- extra]",
             ("dcl", "drunk-cl"),
             True,
@@ -901,6 +1191,22 @@ def _build_registry():
             True,
         ),
         Command(
+            "autoapply",
+            _cmd_autoapply,
+            "Plan the application, review it, send what you approve",
+            "autoapply [#|@name|url] [- extra]   ·   autoapply queue [N]",
+            ("aa",),
+            True,
+        ),
+        Command(
+            "autosend",
+            _cmd_autosend,
+            "Send without review where the board has earned trust (else review)",
+            "autosend [#|@name|url] [- extra]   ·   autosend queue [N]",
+            ("send", "asend"),
+            True,
+        ),
+        Command(
             "salary",
             _cmd_salary,
             "Estimate the salary for a role",
@@ -924,6 +1230,7 @@ def _build_registry():
             "inbox [all]",
             ("replies",),
         ),
+        Command("uwv", _cmd_uwv, "Report applications to UWV (DigiD)", "uwv [login|income]"),
         Command("liked", _cmd_liked, "List liked jobs not yet applied to; queue them", "liked"),
         Command("next", _cmd_next, "Step to the next liked job", "next", ("n",)),
         Command("set", _cmd_set, "Set the active session job", "set <#|@name|url>"),
@@ -958,6 +1265,68 @@ def _build_registry():
     aliases = {a: c.name for c in cmds for a in c.aliases}
     job_args = {c.name for c in cmds if c.takes_job}
     return commands, aliases, job_args
+
+
+def _cmd_uwv(args, ctx):
+    """Report your applications to UWV (sollicitatieactiviteiten doorgeven).
+
+    Lists the applied jobs not yet reported, opens the browser on the Mijn
+    Werkmap filing page (DigiD sign-in), and marks them reported once you
+    confirm. `uwv login` re-logs in to UWV.
+    """
+    from jobfinder.sources import uwv
+
+    sub = args.strip().split(None, 1)
+    if sub and sub[0].lower() == "login":
+        uwv.login()
+        return
+    if sub and sub[0].lower() == "income":
+        _cmd_uwv_income(" ".join(sub[1:]), ctx)
+        return
+    if sub and sub[0].lower() == "relay-test":
+        _cmd_uwv_relay_test(" ".join(sub[1:]))
+        return
+    uwv.run()
+
+
+def _cmd_uwv_relay_test(code: str):
+    """Publish a test code on the `digid_codes` relay collection.
+
+    Proves the phone→laptop 2FA path end to end without a DigiD login: push a
+    code from the phone (or here), then watch `_wait_for_login` pick it up on
+    the next login page. Usage: `/uwv relay-test [code]` (default: 6 digits).
+    """
+    import time
+
+    from jobfinder.sync.firestore import get_sync
+
+    code = (code or "").strip() or str(__import__("random").randint(100000, 999999))
+    sync = get_sync()
+    if not sync:
+        print("   ✗ Sync unconfigured (FIREBASE_* in .env) — the relay needs it.")
+        return
+    try:
+        # ts is unix seconds — the same unit latest_digid_code compares against.
+        sync.push_digid_code(code, str(int(time.time())))
+    except Exception as e:
+        print(f"   ✗ Push failed: {e}")
+        return
+    print(f"   ✓ Published test code {code} to digid_codes.")
+    print("   It will be picked up by the next DigiD login page that opens.")
+
+
+def _cmd_uwv_income(args, ctx):
+    """File the monthly zero-income declaration (Inkomstenopgave) with UWV.
+
+    Opens the persistent UWV session on mijn.uwv.nl/doorgevenwijzigen, fills
+    every income field with 0 and submits. Already-filed months are skipped.
+    """
+    from jobfinder.sources import uwv
+
+    month = args.strip() or None
+    ok = uwv.report_income(declaration_month=month, submit=True)
+    if not ok:
+        print("   ✗ Zero-income declaration not filed — see the messages above.")
 
 
 COMMANDS, ALIASES, _JOB_ARG_COMMANDS = _build_registry()
@@ -1142,13 +1511,22 @@ def _print_invites_notice():
     print()
 
 
-def _run_interactive(liked_queue: list | None = None, initial_job: dict | None = None):
+def _run_interactive(
+    liked_queue: list | None = None,
+    initial_job: dict | None = None,
+    ctx: "_Ctx | None" = None,
+    role_desc: str = "",
+):
     """Run the interactive document-generation shell.
 
     `initial_job` (a job dict, e.g. the card the TUI's apply key was pressed on)
     becomes the active session job; exiting the shell returns to the caller.
+    `ctx` reuses an existing session context (the deck's shared _Ctx, so the
+    background resume kicked off by 'a' is reported here); `role_desc` skips
+    re-fetching the description when the caller already has it.
     """
-    ctx = _Ctx()
+    if ctx is None:
+        ctx = _Ctx()
     _setup_readline()
     _print_banner()
     if liked_queue:
@@ -1158,11 +1536,22 @@ def _run_interactive(liked_queue: list | None = None, initial_job: dict | None =
     elif liked_queue:
         print("   All liked jobs have gone offline — nothing to apply to.\n")
     _print_invites_notice()
+    try:
+        from jobfinder.sources import uwv
+
+        _pending = uwv.pending_reports()
+        if uwv.due() and _pending:
+            print(f"   📮 {len(_pending)} application(s) to file with UWV — /uwv")
+        if uwv.income_due():
+            print("   💶 Zero-income declaration not filed this month — /uwv income")
+    except Exception:
+        pass
     if ctx.queue:
         _cmd_next("", ctx)
     if initial_job is not None:
         ctx.from_tui = True
-        _job, role_desc = _resolve_job_context({"job": initial_job})
+        if not role_desc:
+            _job, role_desc = _resolve_job_context({"job": initial_job})
         company, title = extract_job_meta(role_desc, initial_job)
         ctx.session = {
             "job": initial_job,
@@ -1175,8 +1564,13 @@ def _run_interactive(liked_queue: list | None = None, initial_job: dict | None =
             "   /cl /resume /apply /salary use it · /applied marks it done"
             " · /exit returns to the deck.\n"
         )
+        if not role_desc:
+            # The description fetch failed; /apply in the shell retries it.
+            print("   ⚠ Could not fetch the job description — /apply will retry.\n")
 
     while True:
+        if ctx.bgs:
+            _bg_notice(ctx)
         try:
             label = f" [{ctx.session['label']}]" if ctx.session else ""
             raw = input(f"\n🌱{label} You: ").strip()
@@ -1242,9 +1636,11 @@ list; Tab completes commands & job numbers, ↑/Ctrl+R recall history (persisted
   paste              paste a job description directly (type END when done;
                      identified postings are saved to jobs.csv + synced)
   cl / resume / apply / salary [#|@name|url] [- extra]   generate documents
-  drunk [#|@name|url]  cover letter as a drunk draft (what pearls get by default)
+  drunk [#|@name|url]  cover letter as a drunk draft (proposed for pearls, never automatic)
   sober [#|@name|url]  regular cover letter, even for a pearl
   applied [#|@name|url]  mark a job as applied (stored + synced); queue → next, else exit
+  autoapply [#|@name|url]  plan the form, review it, send what you approve
+  autosend [#|@name|url]   send without review on boards with enough clean reviews
   answer [#]: <q>    answer an application question      aq: <q>   (no job context)
   retry / redo <x>   re-run the last generation (redo appends extra guidance)
   pdf [docx_path]    redo the docx → pdf conversion (default: latest docx)
@@ -1260,11 +1656,16 @@ Application:
   -a / --apply         JOB|URL  cover letter + tailored resume
   -x / --extra  'TEXT'          extra context / tailoring notes for -c / -r / -s / -a
 
-Utilities:
-  --setup                       first-time setup: import your resume, build your
-                                search profile (profile.json) and style guide
-  -p / --to-pdf  [DOCX_PATH]    convert docx → pdf (omit path for last modified in applications/)
-  -h / --help                   show this help
+Auto-apply (fills and submits the application on the employer's site):
+  --auto-apply [JOB|URL]        with a job: that one. without: the saved general-role
+                                queue (fit ≥ 4, climate < 2, reachable, undecided)
+  --submit                      actually send it — default is a dry run that plans the
+                                whole form but types nothing and presses nothing
+  -n / --limit N                queue size (default 5)
+  --all-climate                 queue every reachable saved job, not just general roles
+  --headed                      show the browser window while it works
+  Requires apply_identity.json — `uv run python -m jobfinder.apply.identity`.
+  Evidence (planned values + screenshot) per run: applications/autoapply/
 
 Notes:
   • Always quote URLs with single quotes (URLs often contain & which bash splits on):
@@ -1308,6 +1709,12 @@ def main():
     parser.add_argument("--tui", action="store_true")
     parser.add_argument("--setup", action="store_true")
     parser.add_argument("--login-wttj", action="store_true")
+    parser.add_argument("--uwv", action="store_true")
+    parser.add_argument(
+        "--uwv-income",
+        action="store_true",
+        help="file the monthly zero-income declaration (Inkomstenopgave) with UWV",
+    )
     parser.add_argument("--connections", action="store_true")
     parser.add_argument("--import-connections", metavar="PATH", default=None)
     parser.add_argument(
@@ -1316,6 +1723,45 @@ def main():
     parser.add_argument("-r", "--resume", "--tailor", metavar="JOB|URL", default=None)
     parser.add_argument("-s", "--salary", metavar="JOB|URL", default=None)
     parser.add_argument("-a", "--apply", metavar="JOB|URL", default=None)
+    parser.add_argument(
+        "--auto-apply",
+        metavar="JOB|URL",
+        nargs="?",
+        const="",
+        default=None,
+        help="plan the application, show it for review, and send what you approve: "
+        "one job, or the saved general-role queue",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="with --auto-apply: plan and log only — nothing is typed or sent",
+    )
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="with --auto-apply: write the resume + cover letter anew instead of reusing "
+        "the ones already in applications/",
+    )
+    parser.add_argument(
+        "--auto-send",
+        "--submit",
+        dest="auto_send",
+        action="store_true",
+        help="with --auto-apply: send without review on boards that have earned it "
+        "(clean reviews); the rest is reviewed, or waits when nobody is at the keyboard",
+    )
+    parser.add_argument(
+        "--headed",
+        action="store_true",
+        help="with --auto-apply: show the browser window",
+    )
+    parser.add_argument(
+        "--all-climate",
+        action="store_true",
+        help="with --auto-apply: queue every reachable saved job, not just the general roles",
+    )
+    parser.add_argument("-n", "--limit", metavar="N", type=int, default=None)
     parser.add_argument("-x", "--extra", metavar="TEXT", default="")
     parser.add_argument("-p", "--to-pdf", metavar="DOCX_PATH", nargs="?", const="", default=None)
     parser.add_argument("-h", "--help", action="store_true", default=False)
@@ -1330,6 +1776,18 @@ def main():
         from jobfinder.sources.wttj import login
 
         login()
+        return
+
+    if args.uwv:
+        from jobfinder.sources.uwv import login
+
+        login()
+        return
+
+    if args.uwv_income:
+        from jobfinder.sources.uwv import report_income
+
+        report_income(submit=True)
         return
 
     # --- First-time setup wizard ---
@@ -1394,6 +1852,11 @@ def main():
         pdf = docx_to_pdf(path, os.path.dirname(os.path.abspath(path)))
         if pdf:
             print(f"Saved: {pdf}")
+        return
+
+    # --- Auto-apply: fill + submit the application on the employer's site ---
+    if args.auto_apply is not None:
+        _handle_auto_apply_command(args)
         return
 
     # --- Standalone action modes ---

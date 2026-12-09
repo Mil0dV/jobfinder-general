@@ -90,7 +90,26 @@ location_debug.csv
 
 .jobfinder_wttj_profile/
 .jobfinder_wttj_capture*.jsonl
+.jobfinder_uwv_profile/
+.jobfinder_uwv_capture*.jsonl
+uwv_reported.json
+uwv_income.json
+.uwv_debug_*.html
+.uwv_debug_*.png
+
+# Auto-apply browser: persistent profile (cookies/ATS sessions) + the API capture log.
+.jobfinder_apply_profile/
+.jobfinder_apply_capture*.jsonl
+
+# Auto-apply dossier (identity, demographics, consent policy) — personal data, like
+# profile.json; apply_identity.example.json is the tracked template.
+apply_identity.json
+# auto-apply review history: what was planned vs what you corrected it to
+apply_corrections.jsonl
 
 # Local scratch: project snapshot zip, old debug dumps
 jobfinder-general.zip
 location_debug*.csv
+
+# Local MCP servers for this checkout (browse drives the local browser)
+.mcp.json

@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.milo.jobfinder.data.DigidSmsPoller
 import dev.milo.jobfinder.data.DescFetcher
 import dev.milo.jobfinder.data.Generator
 import dev.milo.jobfinder.data.InboxScanner
@@ -44,6 +45,15 @@ sealed class Screen {
 /** What the apply screen is generating right now. */
 enum class GenKind { NONE, COVER_LETTER, ANSWER, SALARY }
 
+/** A cover letter being generated while the user swipes on (deck "apply" key). */
+data class BgApply(
+    val label: String,
+    val job: Job,
+    var output: String = "",
+    var running: Boolean = true,
+    var error: String? = null,
+)
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val filesDir: File = app.filesDir
@@ -52,6 +62,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val descFetcher = DescFetcher(File(filesDir, "job_descriptions.json"))
     private val engine = SearchEngine(descFetcher)
     private val generator = Generator(app, descFetcher)
+
+    // Generated cover letters, keyed by decisionKey (filesDir/cl/<key>.txt):
+    // opening apply on a job that already has one shows the saved letter
+    // instead of drafting a new one.
+    private val clDir = File(filesDir, "cl")
 
     // One-line sync summary shown on the menu (null = sync off or still running).
     var syncStatus by mutableStateOf<String?>(null)
@@ -67,8 +82,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 syncStatus = summary
                 refreshReplies()
+                refreshIncomeDue()
             }
             launch { Liveness(store, engine).dropOffline() }
+            // DigiD 2FA relay: poll the SMS provider for a recent DigiD code and
+            // relay it to the laptop. Runs on every launch (a code is only useful
+            // for ~15 min, and the laptop's login flow is waiting right about now).
+            runCatching {
+                DigidSmsPoller.pollOnce(app, System.currentTimeMillis() - 30 * 60 * 1000L)
+            }
             // Scan after the sync, so the applied-jobs list a reply is matched
             // against includes anything marked applied on the laptop.
             InboxWorker.schedule(app)
@@ -106,6 +128,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** What the menu badges: invites plus unfinished applications. */
     val waitingCount: Int get() = inviteCount + actionCount
+
+    // --- UWV zero-income declaration --------------------------------------------
+
+    /** True when this month's zero-income declaration is not filed yet (laptop files it). */
+    var incomeDue by mutableStateOf(false)
+        private set
+
+    fun refreshIncomeDue() {
+        incomeDue = store.incomeDue()
+    }
 
     fun refreshReplies() {
         replies = store.replies.all()
@@ -183,7 +215,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Returns false when there is nowhere to go back to (let the system handle it). */
     fun back(): Boolean {
         if (backStack.size <= 1) return false
-        if (screen == Screen.Apply) stopGeneration()
+        // Leaving the apply screen mid-generation keeps the stream alive in the
+        // background (it announces itself when it lands) instead of killing it.
+        if (screen == Screen.Apply && genRunning) applyJob?.let { bgApply(it) }
+        else if (screen == Screen.Apply) stopGeneration()
         if (screen == Screen.Searching) cancelSearch()
         backStack.removeAt(backStack.lastIndex)
         if (screen == Screen.Splash) replace(Screen.Menu) // never land back on the splash
@@ -380,7 +415,74 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var genError by mutableStateOf<String?>(null)
     private var genStopped = false
 
-    /** Open the apply screen for a deck/saved job. */
+    // Cover letters that keep generating while the user is elsewhere (an apply
+    // left mid-stream): the deck shows their status and a notification
+    // announces when they land.
+    val bgApplies = mutableStateListOf<BgApply>()
+    private val bgStopped = mutableSetOf<String>() // decisionKeys with a stopped run
+
+    /**
+     * Kick a cover letter off in the background (always sober — a drunk draft is
+     * only ever proposed on the apply screen) without navigating anywhere: the letter keeps generating while the user
+     * swipes on, and a notification announces when it lands.
+     */
+    fun bgApply(job: Job) {
+        if (bgApplies.any { it.job.decisionKey == job.decisionKey && it.running }) return
+        val entry = BgApply(label = "${job.company} — ${job.title}", job = job)
+        bgApplies.add(entry)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                var desc = job.desc
+                if (desc.isNullOrBlank() && job.url.startsWith("http")) {
+                    desc = try {
+                        generator.fetchDescription(job.url)
+                    } catch (e: Exception) {
+                        ""
+                    }
+                }
+                val context = generator.buildJobContext(job, desc.orEmpty())
+                if (context.isBlank()) {
+                    entry.error = "no job description"
+                    return@launch
+                }
+                val text = generator.streamCoverLetter(
+                    context, "",
+                    drunk = false,
+                    shouldStop = { bgStopped.contains(job.decisionKey) },
+                    onDelta = { delta -> entry.output += delta },
+                )
+                entry.output = text.ifBlank { entry.output }
+            } catch (e: Exception) {
+                entry.error = e.message?.take(120) ?: "generation failed"
+            } finally {
+                entry.running = false
+                val note = if (entry.error != null) "failed: ${entry.error}"
+                else if (bgStopped.contains(job.decisionKey)) "stopped"
+                else "ready — open the app to read it"
+                Notifications.notifyGeneration(
+                    appContext,
+                    job.decisionKey,
+                    if (entry.error != null) "Cover letter failed" else "Cover letter ready",
+                    entry.label,
+                    note,
+                )
+            }
+        }
+    }
+
+    /** Stop a background cover letter (the run ends as "stopped", not "ready"). */
+    fun stopBgApply(entry: BgApply) {
+        bgStopped.add(entry.job.decisionKey)
+    }
+
+    /**
+     * Open the apply screen for a deck/saved job. A cover letter that already
+     * exists for this job (saved under its decisionKey) is shown as-is instead
+     * of re-drafting; otherwise the letter streams here right away (the deck's
+     * "apply" / the old TUI 'a' flow): the letter is the interesting part, so
+     * it streams; the posting opens in the browser via the screen's "open"
+     * button.
+     */
     fun openApply(job: Job) {
         applyJob = job
         applyUrl = job.url
@@ -388,7 +490,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         applyDescription = job.desc
         resetGeneration()
         navigate(Screen.Apply)
-        if (applyDescription == null && job.url.startsWith("http")) fetchApplyDescription(job.url)
+        val saved = savedLetter(job.decisionKey)
+        if (saved != null) {
+            genKind = GenKind.COVER_LETTER
+            genOutput = saved
+            genRunning = false
+            return
+        }
+        if (applyDescription == null && job.url.startsWith("http")) {
+            fetchApplyDescription(job.url, onDone = { startCoverLetter() })
+        } else {
+            startCoverLetter()
+        }
+    }
+
+    /** The saved cover letter for a job, or null when there is none. */
+    private fun savedLetter(key: String): String? =
+        try {
+            File(clDir, "$key.txt").takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            null
+        }
+
+    private fun saveLetter(key: String, text: String) {
+        if (text.isBlank()) return
+        try {
+            clDir.mkdirs()
+            File(clDir, "$key.txt").writeText(text)
+        } catch (e: Exception) { /* best-effort */ }
+    }
+
+    /** Persist a finished cover letter so reopening apply shows it, not a re-draft. */
+    private fun rememberLetter(text: String) {
+        val job = applyJob ?: return
+        saveLetter(job.decisionKey, text)
+    }
+
+    /** Start the cover-letter stream on the apply screen (if there's a job). */
+    private fun startCoverLetter() {
+        val job = applyJob ?: return
+        if (genRunning) return
+        generateCoverLetter("")
     }
 
     /** Open the apply screen from a shared URL (share target entry point). */
@@ -405,7 +547,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         fetchApplyDescription(url, extractMeta = true)
     }
 
-    private fun fetchApplyDescription(url: String, extractMeta: Boolean = false) {
+    private fun fetchApplyDescription(url: String, extractMeta: Boolean = false, onDone: (() -> Unit)? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val text = try {
                 generator.fetchDescription(url)
@@ -433,6 +575,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 applyDescription = text
                 applyJob?.let { if (it.desc == null && text.isNotBlank()) it.desc = text }
                 header?.let { applyHeader = it }
+                onDone?.invoke()
             }
         }
     }
@@ -443,6 +586,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         genOutput = ""
         genError = null
     }
+
+
 
     fun stopGeneration() {
         genStopped = true
@@ -458,9 +603,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         genRunning = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                block({ genStopped }) { delta ->
+                val text = block({ genStopped }) { delta ->
                     viewModelScope.launch(Dispatchers.Main) { genOutput += delta }
                 }
+                // A finished cover letter is remembered under the job's key:
+                // reopening apply shows it instead of re-drafting.
+                if (kind == GenKind.COVER_LETTER) rememberLetter(text)
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { genError = e.message ?: "generation failed" }
             } finally {
@@ -472,14 +620,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun applyJobContext(): String =
         generator.buildJobContext(applyJob, applyDescription ?: "")
 
-    fun generateCoverLetter(extraContext: String) = runGeneration(GenKind.COVER_LETTER) { stop, delta ->
-        // Pearl supermatches get the rougher, riskier "drunk draft" — Milo
-        // rewrites those by hand anyway.
-        generator.streamCoverLetter(
-            applyJobContext(), extraContext,
-            drunk = applyJob?.isPearl == true,
-            shouldStop = stop, onDelta = delta,
-        )
+    // Sober by default. The rougher "drunk draft" (raw material to rewrite by hand) is
+    // proposed for pearls on the apply screen and only written when asked for.
+    fun generateCoverLetter(extraContext: String, drunk: Boolean = false) =
+        runGeneration(GenKind.COVER_LETTER) { stop, delta ->
+            generator.streamCoverLetter(
+                applyJobContext(), extraContext,
+                drunk = drunk,
+                shouldStop = stop, onDelta = delta,
+            )
+        }
+
+    /**
+     * A background cover letter that just finished: open the apply screen on
+     * its text (tapping the notification lands here).
+     */
+    fun openBgApply(entry: BgApply) {
+        applyJob = entry.job
+        applyUrl = entry.job.url
+        applyHeader = "${entry.job.title} @ ${entry.job.company}"
+        applyDescription = entry.job.desc
+        genKind = GenKind.COVER_LETTER
+        genOutput = entry.output
+        genRunning = false
+        genError = entry.error
+        navigate(Screen.Apply)
+    }
+
+    /** Notification tap: find the finished background letter by decisionKey and show it. */
+    fun openBgApplyByKey(key: String?) {
+        val entry = bgApplies.firstOrNull { it.job.decisionKey == key && !it.running }
+            ?: bgApplies.firstOrNull { it.job.decisionKey == key }
+            ?: return
+        openBgApply(entry)
     }
 
     fun generateAnswer(question: String) = runGeneration(GenKind.ANSWER) { stop, delta ->

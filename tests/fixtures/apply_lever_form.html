@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<!-- Lever-style application page: the shape most climate startups actually serve.
+     Fixture for tests/test_apply_form.py — parsed by the test's html.parser helper,
+     never rendered by a browser. -->
+<html lang="en">
+  <head>
+    <title>Senior Sustainability Engineer — Overstory</title>
+    <style>
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <main class="application">
+      <h1>Apply for Senior Sustainability Engineer</h1>
+      <form method="post" enctype="multipart/form-data" action="/apply">
+        <input type="hidden" name="authenticity_token" value="sha256:9f2b17" />
+
+        <fieldset>
+          <legend>Personal details</legend>
+          <div class="field">
+            <label for="applicant_first_name">First name *</label>
+            <input id="applicant_first_name" name="first_name" type="text" autocomplete="given-name"
+                   maxlength="50" />
+          </div>
+          <div class="field">
+            <label for="applicant_last_name">Last name *</label>
+            <input id="applicant_last_name" name="last_name" type="text" autocomplete="family-name" />
+          </div>
+          <div class="field">
+            <label for="applicant_email">Email address *</label>
+            <input id="applicant_email" name="email" type="email" autocomplete="email"
+                   placeholder="you@example.com" />
+            <small id="email_help" class="hint">We'll only use this to contact you about this
+              application.</small>
+          </div>
+          <div class="field">
+            <label for="applicant_phone">Phone</label>
+            <input id="applicant_phone" name="phone" type="tel" autocomplete="tel"
+                   aria-describedby="phone_help" />
+            <small id="phone_help" class="hint">Include your country code.</small>
+          </div>
+          <div class="field">
+            <label for="applicant_linkedin">LinkedIn profile</label>
+            <input id="applicant_linkedin" name="linkedin_url" type="url" placeholder="https://linkedin.com/in/…" />
+          </div>
+        </fieldset>
+
+        <h2>Why Overstory?</h2>
+        <div class="field">
+          <label for="applicant_referral">How did you hear about us?</label>
+          <select id="applicant_referral" name="referral_source">
+            <option value="">Select an option</option>
+            <option value="referral">A current employee</option>
+            <option value="linkedin">LinkedIn</option>
+            <option value="climatebase">Climatebase</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="applicant_cover">Cover letter (optional)</label>
+          <textarea id="applicant_cover" name="cover_letter" rows="8"></textarea>
+        </div>
+
+        <div class="field">
+          <label for="applicant_resume">Upload resume *</label>
+          <div class="dropzone" data-dropzone="true" data-accepts=".pdf,.docx">
+            <p>Drag and drop your CV here, or click to browse.</p>
+            <input id="applicant_resume" name="resume" type="file" accept=".pdf,.docx"
+                   class="hidden" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="applicant_portfolio">Portfolio or GitHub</label>
+          <input id="applicant_portfolio" name="portfolio_url" type="url" hidden />
+        </div>
+
+        <div class="field">
+          <label class="check-field" for="applicant_privacy">
+            <input id="applicant_privacy" name="privacy_policy" type="checkbox" value="yes" required />
+            I agree to the privacy policy *
+          </label>
+        </div>
+        <div class="field">
+          <label class="check-field" for="applicant_marketing">
+            <input id="applicant_marketing" name="marketing_optin" type="checkbox" value="yes" checked />
+            Send me openings that match my profile
+          </label>
+        </div>
+
+        <div class="g-recaptcha" data-sitekey="6LcD3zklAAAAA-secret"></div>
+
+        <button type="submit" class="btn">Submit application</button>
+      </form>
+    </main>
+  </body>
+</html>

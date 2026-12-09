@@ -74,8 +74,15 @@ fun MenuScreen(vm: AppViewModel) {
         Spacer(Modifier.height(32.dp))
         TermText("or share a job URL to this app", color = Term.dim, fontSize = 11.sp)
         TermText("to write a cover letter / answers", color = Term.dim, fontSize = 11.sp)
-        vm.inboxStatus?.let {
+        if (vm.incomeDue) {
             Spacer(Modifier.height(20.dp))
+            TermText(
+                "💶 Zero-income declaration not filed this month — file it on your laptop (uwv income)",
+                color = Term.magenta, fontSize = 10.sp,
+            )
+        }
+        vm.inboxStatus?.let {
+            Spacer(Modifier.height(if (vm.incomeDue) 4.dp else 20.dp))
             TermText(
                 it,
                 color = if (vm.waitingCount > 0) Term.magenta else Term.dim,
@@ -83,7 +90,7 @@ fun MenuScreen(vm: AppViewModel) {
             )
         }
         vm.syncStatus?.let {
-            Spacer(Modifier.height(if (vm.inboxStatus == null) 20.dp else 4.dp))
+            Spacer(Modifier.height(if (vm.inboxStatus == null && !vm.incomeDue) 20.dp else 4.dp))
             TermText(it, color = Term.dim, fontSize = 10.sp)
         }
     }

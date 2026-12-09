@@ -1017,6 +1017,21 @@ if __name__ == "__main__":
             print("   Error: Could not extract text from URL.")
             sys.exit(1)
         tailor_resume(desc)
+    elif sys.argv[1] == "--desc":
+        # Role description from a file (the TUI's background-resume kick-off
+        # passes the already-fetched description this way; no second fetch).
+        #   --desc <path> [--output-name <stem>]
+        if len(sys.argv) < 3:
+            print("Error: --desc requires a file path.")
+            sys.exit(1)
+        with open(sys.argv[2], "r", encoding="utf-8") as f:
+            desc = f.read()
+        output_name = None
+        if "--output-name" in sys.argv:
+            i = sys.argv.index("--output-name")
+            if i + 1 < len(sys.argv):
+                output_name = sys.argv[i + 1]
+        tailor_resume(desc, output_name=output_name)
     else:
         desc = " ".join(sys.argv[1:])
         tailor_resume(desc)

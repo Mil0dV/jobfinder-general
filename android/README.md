@@ -12,8 +12,9 @@ as a phone app, plus a share target for job URLs.
   after a week), scores fit + startup-ness + climate relevance with Claude
   Haiku, and opens a swipe deck sorted pearls-first, then most-recent-first.
   A **pearl** (🦪, supermatch) is all three scores ≥ 4 with sum ≥ 13; pearls
-  get a banner on the card and a rougher single-pass "drunk draft" cover
-  letter instead of the two-pass polished one.
+  get a banner on the card, and the apply screen offers a rougher "drunk
+  draft" cover letter next to the regular one. The default letter, including
+  the background one, is always the sober, polished one.
 - **Location policy** (fixed, in `Profile.matchesLocations`): Switzerland
   hybrid/remote/on-site; Germany and the Netherlands remote-only; other
   remote-EU/worldwide roles pass; remote roles restricted to non-EU regions don't.
