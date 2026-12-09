@@ -903,21 +903,24 @@ def test_without_a_letter_the_box_is_left_alone_and_the_prompt_says_why():
     assert "being written in parallel" in prompt
 
 
-def test_an_optional_headline_is_left_empty_unless_the_candidate_wrote_one():
-    def field(label, required=False):
-        return {"index": 0, "label": label, "type": "text", "tag": "input", "name": "",
-                "required": required, "options": [], "value": "", "max_length": None}  # fmt: skip
+def test_self_description_fields(monkeypatch):
+    monkeypatch.setattr(mapping, "_professional_statement", lambda: "I build climate tech.")
 
-    forced = mapping.identity_overrides([field("Headline")], {}, {})
-    assert forced[0]["action"] == "skip" and "answers.headline" in forced[0]["reason"]
+    def field(label, max_length=None):
+        return {"index": 0, "label": label, "type": "textarea", "tag": "textarea", "name": "",
+                "required": False, "options": [], "value": "", "max_length": max_length}  # fmt: skip
+
+    def plan(label, ident=None, max_length=None):
+        return mapping.identity_overrides([field(label, max_length)], ident or {}, {}).get(0)
+
+    # summary: the professional statement, or the candidate's own summary
+    assert plan("Summary")["value"] == "I build climate tech."
+    assert plan("About me", {"answers": {"summary": "Mine."}})["value"] == "Mine."
+    assert plan("Summary", max_length=10) is None  # too long: the model condenses it
+    # headline: the candidate's own, else drafted by the model under the positioning rule
     own = {"answers": {"headline": "Technical founder, climate tech"}}
-    assert mapping.identity_overrides([field("Headline")], own, {})[0]["value"] == (
-        "Technical founder, climate tech"
-    )
-    # required: left to the model, which is told not to glue a job title to skills
-    assert 0 not in mapping.identity_overrides([field("Headline*", required=True)], {}, {})
-    assert "positioning for\n  THIS role" in mapping._RULES
+    assert plan("Headline", own)["value"] == "Technical founder, climate tech"
+    assert plan("Headline") is None
+    assert "Never lead with their current job title" in mapping._RULES
     # an open question that merely mentions a summary is not a self-description
-    assert 0 not in mapping.identity_overrides(
-        [field("Summary of your experience with Kubernetes")], {}, {}
-    )
+    assert plan("Summary of your experience with Kubernetes") is None

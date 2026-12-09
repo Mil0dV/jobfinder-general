@@ -84,19 +84,25 @@ Rules — follow every one:
   confident guess is not.
 - Captcha / "I'm not a robot" / sign-in-with (Google, LinkedIn, SSO, OAuth) /
   password / one-time-code fields: `skip` with a reason. Never answer them.
-- A required headline / summary / "about me" field is the candidate's positioning for
-  THIS role, written from resume facts — never their current job title glued to a list
-  of skills. If the resume does not support a positioning for this role: `question`.
+- A headline field (one line, at most 90 characters or the field's limit) is distilled
+  from the candidate's professional statement and resume, positioned for THIS role: say
+  what the candidate *is* that this employer wants (e.g. a technical founder for a
+  founder/CTO role). Never lead with their current job title, never a "|"-separated
+  list of skills. `confidence:1`.
+- A summary / "about me" field that reaches you (the statement did not fit): condense
+  the professional statement to the field's limit, keeping its facts and voice.
 - Never put markdown, bullets or headings inside `value` — it goes into an `<input>`.
   One line only, unless the field is a textarea.
 - Keep `reason` to one short line: where the value came from, or what is missing."""
 
 
-# Short self-description fields: the candidate's own words or nothing. A model writes
-# "Lead Product Analyst at South Pole | Product strategy, applied AI" — the current job
-# title glued to a skill list, which undersells a founder applying for a CTO role.
-# Matched on the whole (short) label, so "Summarize your experience with X" stays an
-# ordinary open question.
+# Short self-description fields. A summary is the resume's professional statement — the
+# candidate's own words — unless the dossier has `answers.summary`. A headline is the
+# dossier's `answers.headline`, else drafted per job by the model from the statement,
+# under a rule in _RULES: left alone it wrote "Lead Product Analyst at South Pole |
+# Product strategy, applied AI" — the current job title glued to a skill list, which
+# undersells a founder applying for a CTO role. Matched on the whole (short) label, so
+# "Summary of your experience with X" stays an ordinary open question.
 _SELF_PITCH_LABELS = {
     "headline": "headline",
     "professional headline": "headline",
@@ -118,13 +124,24 @@ def _self_pitch_answer(field: dict, identity: dict, multiline: bool, cap) -> dic
     own = _text((identity.get("answers") or {}).get(key)).strip()
     if own:
         return _answer("fill", value=_clean(own, multiline, cap), reason=f"identity answers.{key}")
-    if field.get("required"):
-        return None  # the model writes it, under the positioning rule in _RULES
-    return _answer(
-        "skip",
-        reason=f"optional {key}: left empty — set answers.{key} in apply_identity.json "
-        "to use your own",
-    )
+    if key == "summary":
+        statement = _professional_statement()
+        if statement and (not cap or len(statement) <= int(cap)):
+            return _answer(
+                "fill",
+                value=_clean(statement, multiline, cap),
+                reason="resume: professional statement",
+            )
+    return None  # the model drafts it, under the headline/summary rules in _RULES
+
+
+def _professional_statement() -> str:
+    try:
+        from jobfinder.documents.resume_data import get_resume_data
+
+        return _text(get_resume_data().get("professional_statement")).strip()
+    except (Exception, SystemExit):
+        return ""
 
 
 # --- answer helpers -----------------------------------------------------------------
